@@ -14,7 +14,9 @@
 //   （欄から外して変換を終えてもらって）から空にする（変換中のまま欄を空にすると、iPhone ではキーボードの変換候補が残り続けた。12.1）。
 //   iPhone・iPad の WebKit は外した後に変換を決めるので、欄の字は変換が終わってから空にする（チップ・書きかけはすぐ捨てる。その前に
 //   空にすると、WebKit の変換の印が消えた字を指したまま残り、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts。
-//   22. の「段階3の2回目の直し（c36306b）を試した答え」）
+//   22. の「段階3の2回目の直し（c36306b）を試した答え」）。待っている間に WebKit がキーボードで変換を決めるために欄へフォーカスを
+//   戻した時は、人が戻ったとは扱わず（捨てた字を戻さない・決まった字も入れない）、フォーカスをまた畳む・開くボタンへ移す（キーボードを
+//   開き直さない）。人が欄を押して戻った時は、その場で空にして続けて打てる
 // - iPhone でキーボードが出た時は、欄をキーボードの上 16px まで送る（src/ui/keyboardInset.ts の useKeyboardInset が、打っている欄を
 //   見張る。ここでは何もしない。2.7）
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -26,7 +28,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { ListKey } from '../../../store/uiStore'
-import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { useMediaQuery } from '../../../ui/hooks'
 import { SWIPE_SLOP_PX } from '../../calendar/common/swipe'
 import { flushListDraft, readListDraft, registerDraftClear, writeListDraft } from './listDraft'
@@ -109,6 +111,8 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   const dropTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** 打ちかけを捨てた後、変換が終わってから欄の字を空にするのを待っている間（stop で待つのをやめ、run ですぐ空にする） */
   const clearing = useRef<{ stop: () => void; run: () => void } | null>(null)
+  /** 画面が入力欄へフォーカスしている間（focus。空のかたまりの＋など、人の操作で戻す時） */
+  const focusing = useRef(false)
 
   /** 書きかけを替えて控える（now は待たずに） */
   const update = useCallback((next: ListDraft, now = false) => {
@@ -286,7 +290,14 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   const addRef = useCallback((el: HTMLButtonElement | null) => {
     addButton.current = el
   }, [])
-  const focus = useCallback(() => field.current?.focus({ preventScroll: true }), [])
+  const focus = useCallback(() => {
+    focusing.current = true
+    try {
+      field.current?.focus({ preventScroll: true })
+    } finally {
+      focusing.current = false
+    }
+  }, [])
   const hasText = draft.text.trim() !== ''
 
   const fieldProps = useMemo<ListInputApi['fieldProps']>(
@@ -310,8 +321,16 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
       onCompositionUpdate: () => void dispatch({ type: 'compositionstart' }),
       onCompositionEnd: () => void dispatch({ type: 'compositionend' }),
       onFocus: () => {
-        // 捨てた打ちかけの字が残っている間に戻ってきた: 先に空にする（続けて打つ字を後から消さない）
         const c = clearing.current
+        const el = field.current
+        // 捨てた打ちかけの字が残っている間に、WebKit がキーボードで変換を決めるために戻したフォーカス（人が戻したのではない）: 捨てた
+        // まま、またフォーカスを畳む・開くボタンへ（キーボードを開き直さない。続いて決まる字は dropping の間なので入れない。欄の字は、
+        // 変換が終わったとみなした後に空にする）
+        if (c && el && !focusing.current && refocusedToConfirm(el)) {
+          if (!releaseFocusBeforeFold(el.closest('.list-panel'))) el.blur()
+          return
+        }
+        // 捨てた打ちかけの字が残っている間に人が戻ってきた: 先に空にする（続けて打つ字を後から消さない）
         if (c) {
           c.stop()
           c.run()

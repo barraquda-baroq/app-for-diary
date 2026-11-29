@@ -35,7 +35,7 @@ import {
   storedDraft,
   type ListName,
 } from './listHelpers'
-import { imeConfirm, imeStuck, imeType, installWebkitIme } from './webkitIme'
+import { imeConfirm, imeRefocused, imeStuck, imeType, installWebkitIme } from './webkitIme'
 
 collectDiagnosticsOnFailure()
 
@@ -329,6 +329,10 @@ test.describe(
           expect(await imeType(page, text)).toBe(true)
           await edgeFlick(page, 'right', { y: await flickY(page, input) })
           await expect(input).toHaveValue('')
+          // キーボードが変換を決める時に WebKit が欄へフォーカスを戻しても、捨てた字は戻らず、フォーカスもまた外れる
+          await expect.poll(() => imeRefocused(page)).toBeGreaterThan(0)
+          await expect(input).not.toBeFocused()
+          await expect(input).toHaveValue('')
         }
       }
       expect(await countByTitle(page, 'かいぎ')).toBe(0)
@@ -369,6 +373,28 @@ test.describe(
       await typeIn(quick, '日の予定')
       await page.keyboard.press('Enter')
       await expect.poll(() => countByTitle(page, '日の予定')).toBe(1)
+      expect(await imeStuck(page)).toBe(false)
+    })
+
+    test('すばやく足すで変換の途中にツールバーの＋を押す: 見えている字を1回だけ足して閉じ、開いた登録の画面の件名に打った字が入る（打てなくならない）', async ({
+      page,
+    }) => {
+      await installWebkitIme(page)
+      await openLists(page, WEEK)
+      const quick = page.getByTestId('quick-add-input')
+      await page.getByTestId('week-add-2026-11-12-work').tap()
+      await expect(quick).toBeFocused()
+      expect(await imeType(page, 'かいぎ')).toBe(true)
+      await page.getByTestId('cal-add').tap()
+      const title = page.getByTestId('item-title')
+      await expect(title).toBeVisible()
+      await expect(quick).toHaveCount(0)
+      await expect.poll(() => countByTitle(page, 'かいぎ')).toBe(1)
+      await title.click()
+      await expect(title).toBeFocused()
+      expect(await imeType(page, 'がんか')).toBe(true)
+      await imeConfirm(page)
+      await expect(title).toHaveValue('がんか')
       expect(await imeStuck(page)).toBe(false)
     })
   },

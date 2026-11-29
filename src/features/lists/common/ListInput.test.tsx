@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushAllDrafts, hasDirtyDrafts } from '../../../store/draftRegistry'
 import { useToasts, type ListKey } from '../../../store/uiStore'
 import { renderView, setupCalendarTests } from '../../../test/renderCalendar'
+import * as compositionEnd from '../../../ui/compositionEnd'
 import { DRAFT_WRITE_MS, discardListDraft, registerDraftClear, resetListDraftsForTests } from './listDraft'
 import { ListInput } from './ListInput'
 import { COMMIT_WAIT_MS, draftKey, type ListDraft } from './listInputModel'
@@ -516,6 +517,8 @@ describe('S3 ■34 打ちかけを捨てる（discardListDraft。作者「打ち
     typeText(input, 'すとれっち')
     pressAdd(add)
     act(() => discardListDraft('routine'))
+    // 人が欄を押して戻る（押さずに来たフォーカスは、WebKit がキーボードで変換を決めるために戻した物: src/ui/compositionEnd.ts）
+    fireEvent.pointerDown(input)
     input.focus()
     typeText(input, 'ごみだし')
     advance(COMMIT_WAIT_MS * 3)
@@ -532,5 +535,27 @@ describe('S3 ■34 打ちかけを捨てる（discardListDraft。作者「打ち
     discardListDraft('routine')
     expect(spec).toHaveBeenCalledTimes(1)
     expect(gone).not.toHaveBeenCalled()
+  })
+})
+
+describe('変換の途中に打ちかけを捨てた後、変換の終わりを待っている間（docs/SPEC.md の 22. の「段階3の2回目の直し（c36306b）を試した答え」）', () => {
+  it('入力欄が外れた時は、待つのをやめる（外れた欄を後から空にしない）', async () => {
+    const real = compositionEnd.afterCompositionEnd
+    const stops: ReturnType<typeof vi.fn>[] = []
+    vi.spyOn(compositionEnd, 'afterCompositionEnd').mockImplementation((el, run, ms) => {
+      const stop = vi.fn(real(el, run, ms))
+      stops.push(stop)
+      return stop
+    })
+    const { input, unmount } = await open('routine')
+    act(() => input.focus())
+    fireEvent.compositionStart(input)
+    typeText(input, 'さんぽ')
+    act(() => discardListDraft('routine'))
+    expect(input.value).toBe('さんぽ')
+    expect(stops).toHaveLength(1)
+    expect(stops[0]).not.toHaveBeenCalled()
+    unmount()
+    expect(stops[0]).toHaveBeenCalled()
   })
 })
