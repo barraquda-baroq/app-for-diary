@@ -6,12 +6,16 @@
 //   出している間は候補だけを閉じ（OptionList）、もう一度押すと決めずにやめる（変換を取り消す Esc ではやめない）
 // - 出した時に、その場でフォーカスする（描いた直後の useLayoutEffect。押した出来事の中で flushSync で出すと、iPhone でもキーボードが出る。P3）
 // - 出している間は、Esc と同じやめ方を欄に届ける（common/fieldCancel。L の行の依頼者を直している間の、iPhone・iPad の端からの
-//   フリックは、決めずにやめる。■36。入力欄の下のチップの欄は、入力欄の打ちかけと一緒に捨てる: src/features/top/typingCancel.ts）
+//   フリックは、決めずにやめる。■36。入力欄の下のチップの欄は、入力欄の打ちかけと一緒に捨てる: src/features/top/typingCancel.ts）。
+//   変換の途中にやめる時は、先に欄から外し、変換が終わってから閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に欄を
+//   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
 import { requesterCandidates } from '../../../domain/requesters'
 import { LIMITS } from '../../../domain/types'
 import { useData } from '../../../store/appStore'
+import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
 import { optionId, OptionList } from '../../item/fields/OptionList'
 import { registerFieldCancel } from '../common/fieldCancel'
 
@@ -26,6 +30,8 @@ export interface RequesterInputProps {
   label: string
   className?: string
   testId: string
+  /** 欄の要素を受け取る（入力欄の下のチップが、打ちかけを捨てる時に変換の途中かを見る） */
+  fieldRef?: (el: HTMLInputElement | null) => void
 }
 
 /** 決め方 */
@@ -36,13 +42,15 @@ export const TASK_REQUESTER_LIST_TEST_ID = 'task-requester-list'
 
 const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229
 
-export function RequesterInput({ initial, onCommit, onCancel, label, className, testId }: RequesterInputProps) {
+export function RequesterInput({ initial, onCommit, onCancel, label, className, testId, fieldRef }: RequesterInputProps) {
   const [text, setText] = useState(initial)
   const [open, setOpen] = useState(true)
   const [active, setActive] = useState(-1)
   const ref = useRef<HTMLInputElement>(null)
   /** 決めた・やめた後（続く blur で2回決めない） */
   const finished = useRef(false)
+  /** 変換の途中にやめて、変換が終わってから閉じるのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
   const listId = useId()
   const items = useData().items
   const candidates = useMemo(() => {
@@ -68,16 +76,35 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
     finished.current = true
     onCommit(limitChars(value.trim(), LIMITS.requester), how)
   }
+  const latestOnCancel = useRef(onCancel)
+  latestOnCancel.current = onCancel
   const cancel = () => {
     if (finished.current) return
     finished.current = true
+    // 変換の途中（端からのフリック）: 先に欄から外し（続く blur では決めない）、変換が終わってから閉じる
+    const el = ref.current
+    if (el && isComposingIn(el)) {
+      el.blur()
+      if (isComposingIn(el)) {
+        closing.current = afterCompositionEnd(el, () => {
+          closing.current = null
+          flushSync(() => latestOnCancel.current())
+        })
+        return
+      }
+    }
     onCancel()
   }
   const latestCancel = useRef(cancel)
   latestCancel.current = cancel
   useEffect(() => {
     const el = ref.current
-    return el ? registerFieldCancel(el, () => latestCancel.current()) : undefined
+    const off = el ? registerFieldCancel(el, () => latestCancel.current()) : undefined
+    return () => {
+      off?.()
+      closing.current?.()
+      closing.current = null
+    }
   }, [])
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -106,7 +133,10 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
   return (
     <>
       <input
-        ref={ref}
+        ref={(el) => {
+          ref.current = el
+          fieldRef?.(el)
+        }}
         className={`input task-requester-input${className ? ` ${className}` : ''}`}
         value={text}
         role="combobox"

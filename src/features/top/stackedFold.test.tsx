@@ -212,6 +212,12 @@ describe('S3 その場で畳む（foldListInPlace。■34）', () => {
     act(() => discardListDraft('task'))
     expect(atBlur).toEqual(['すてる'])
     expect(document.activeElement).toBe(screen.getByTestId(listTestIds.fold('task')))
+    // 欄の字は変換が終わってから空にする（WebKit は外した後に決める。src/ui/compositionEnd.ts）
+    expect(input.value).toBe('すてる')
+    fireEvent.compositionEnd(input)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
     expect(input.value).toBe('')
     act(() => foldListInPlace('task'))
     expect(lists().collapsed.task).toBe(true)

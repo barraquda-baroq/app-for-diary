@@ -186,6 +186,18 @@ describe('S3 変換を決める前に［足す］を押した時（12.1・■15�
     expect(run([{ type: 'windowdown' }], r.state).state.press).toBeNull()
   })
 
+  it('押した指の離した出来事も取り消しも来なかった（iPhone の身振りが指を取った）時は、次に押した別の指でその押しを取り消しと同じに終える（その押しの mousedown を止めない・足さない・打った字は残す）', () => {
+    const r = run([typing, down(7), { type: 'windowdown', pointer: 8 }, { type: 'mousedown' }, timeout, end])
+    expect(r.effects[2]).toEqual(['stopWait'])
+    expect(r.effects[3]).toEqual([])
+    expect(r.state.press).toBeNull()
+    expect(r.state.commit).toBeNull()
+    expect(r.adds).toBe(0)
+    // 押した指の番号が分からない時（今までの呼び方）と、押した指そのものの時は、今までどおり待つ
+    expect(run([typing, down(7), { type: 'windowdown' }]).state.press).toEqual({ pointer: 7, up: false })
+    expect(run([typing, down(7), { type: 'windowdown', pointer: 7 }]).state.press).toEqual({ pointer: 7, up: false })
+  })
+
   it('マウスを［足す］の外で離した時と、指を横へなぞって［足す］の横の幅の外で離した時は、足さずに入力欄へ戻す（変換は決まったまま）', () => {
     const r = run([typing, down(), end, up(1, false), click(true)])
     expect(r.effects[3]).toEqual(['stopWait', 'refocus'])

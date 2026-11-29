@@ -91,7 +91,7 @@ export interface AddPressState {
   commit: { waiting: boolean; add: boolean } | null
   /**
    * 変換中に［足す］を押した指・マウス（pointerdown から、離した後の click まで。up は離した）。この間の mousedown・click は、どこに
-   * 来ても押した物の操作にしない
+   * 来ても押した物の操作にしない（離した出来事も取り消しも来ないまま別の指で押した時は、そこで終える）
    */
   press: { pointer: number; up: boolean } | null
 }
@@ -104,8 +104,10 @@ export const INITIAL_ADD_PRESS: AddPressState = { composing: false, commit: null
  *   composing をそのまま渡す。すばやく足すと同じく変換中の印は1つ）、hasText は空白でない字があるか
  * - up: 押した指・マウスを離した（window の pointerup）。inside は［足す］の上で離したか（指は横の幅だけを見る。12.1 の横のゆとり）
  * - cancel: 押した指をブラウザが受け取った（pointercancel。押した指でスクロールした）
- * - windowdown: どこかを押した（window の pointerdown。［足す］の down より先に来る）。前に変換中に押した［足す］の click が来な
- *   かった分は、待つのをやめる（次に押した物の click は捨てない）
+ * - windowdown: どこかを押した（window の pointerdown。［足す］の down より先に来る。pointer は押した指・マウス）。前に変換中に
+ *   押した［足す］の click が来なかった分は、待つのをやめる（次に押した物の click は捨てない）。押した指を離した出来事も取り消しも
+ *   来なかった（iPhone の身振りが指を取った）分は、別の指で押した所で、取り消し（cancel）と同じに終える（次に押した物の mousedown・
+ *   click を止めない・フォーカスも欄へ戻さない）
  * - mousedown: 押した後の mousedown（window。指の時は離した後に来る。画面が動いて、指の下に別の物が来ていても）
  * - click: ［足す］の click と Enter（押した出来事の無い click は、読み上げ・スイッチの操作など）。fromPress は変換中に押した分の
  *   click（window で受ける）か、hasText は空白でない字があるか
@@ -116,7 +118,7 @@ export type AddPressEvent =
   | { type: 'down'; pointer: number; composing: boolean; hasText: boolean }
   | { type: 'up'; pointer: number; inside: boolean }
   | { type: 'cancel'; pointer: number }
-  | { type: 'windowdown' }
+  | { type: 'windowdown'; pointer?: number }
   | { type: 'mousedown' }
   | { type: 'click'; fromPress: boolean; hasText: boolean }
   | { type: 'compositionstart' }
@@ -191,8 +193,14 @@ export function addPressStep(s: AddPressState, e: AddPressEvent): AddPressStep {
       if (!p || p.up || p.pointer !== e.pointer) return { state: s, effects: [] }
       return { state: { ...s, press: null, commit: null }, effects: ['stopWait'] }
     }
-    case 'windowdown':
-      return { state: s.press?.up ? { ...s, press: null } : s, effects: [] }
+    case 'windowdown': {
+      const p = s.press
+      if (p?.up) return { state: { ...s, press: null }, effects: [] }
+      // 押した指が終わらないまま、別の指で押した: 取り消しと同じに終える（外れたまま。足さず、打った字は残す）
+      if (p && e.pointer !== undefined && e.pointer !== p.pointer)
+        return { state: { ...s, press: null, commit: null }, effects: ['stopWait'] }
+      return { state: s, effects: [] }
+    }
     case 'mousedown':
       return { state: s, effects: s.press ? ['preventMouseDown'] : [] }
     case 'click': {

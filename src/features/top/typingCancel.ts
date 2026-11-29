@@ -23,6 +23,10 @@
 // 取った後に足して閉じた時など、もう閉じた物（足した物・保存した物）はそのまま。押した時に打っていたかは、touch と pointer のどちらが
 // 先に来ても、その押しで初めに見た物で決める（間に押した［足す］が欄から外しても、押した時は打っていた）。
 // 打っていない時（キーボードの✓で外した後）は今までどおり（■34 で見ている開いたリストを畳む・モードを回す）。
+// 変換の途中（日本語の変換など）だった時は、どの欄も、先に欄から外し（キーボードを閉じる）、変換が終わってから欄を空にする・閉じる
+// （iPhone・iPad の WebKit は外した後に変換を決める。その前に空にする・外すと、WebKit の変換の印が消えた字を指したまま残り、その後は
+// どの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts。22. の「段階3の2回目の直し（c36306b）を試した答え」）。見えている物を
+// 戻すのも、変換が終わって欄が縮んだ後に測る
 // 記録（設定で取る時だけ。src/history/swipeLog.ts）: type-cancel（kind: quick-add・list-input・inline-edit・other、list。打った字は
 // 控えない。押した時に打っていて閉じていた時は gone）と、見えている物を戻した時の type-cancel-keep（kind・list と、本当に送った px の
 // moved（上へ送った時は負。週の中などのいちばん上・いちばん下より先の分は入れない）。ページの終わりでいちばん下の空きを足した時は、
@@ -32,6 +36,7 @@ import { edgeOfScreen } from '../../history/edgeFlick'
 import { swipeLog } from '../../history/swipeLog'
 import { isMimPath } from '../../routes'
 import type { ListKey } from '../../store/uiStore'
+import { afterCompositionEnd } from '../../ui/compositionEnd'
 import { currentPopSource } from '../../ui/device'
 import { isTextEntry } from '../../ui/textEntry'
 import { screenOf } from '../calendar/common/calendarHistory'
@@ -118,15 +123,18 @@ export function cancelTypingOnFlick(): boolean {
 /**
  * やめて欄が縮んだ後、描く前に、見えている物を元の所へ戻す（keepOnScreen.ts。送った時は type-cancel-keep に、送った px と、ページの
  * 終わりでいちばん下の空きを足した時はその px を控える）。やめた描き直しは、払った指の出来事（touchend・popstate）の後のマイクロタスクで
- * React が済ませる（すぐ済ませる種類の出来事の更新）ので、次の描画の前（requestAnimationFrame）に測れば、描き直した後・描く前になる
+ * React が済ませる（すぐ済ませる種類の出来事の更新）ので、次の描画の前（requestAnimationFrame）に測れば、描き直した後・描く前になる。
+ * 欄が変換の途中だった時は、変換が終わって欄を空にした・閉じた後（その場で描き直す）に測る
  */
 function keepAfterCancel(keep: () => Kept | null, typing: Typing): void {
-  requestAnimationFrame(() => {
-    const kept = keep()
-    if (!kept) return
-    const moved = Math.round(kept.moved * 10) / 10
-    swipeLog('type-cancel-keep', { kind: typing.kind, list: typing.list, moved, ...(kept.space ? { space: kept.space } : {}) })
-  })
+  afterCompositionEnd(typing.field, () =>
+    requestAnimationFrame(() => {
+      const kept = keep()
+      if (!kept) return
+      const moved = Math.round(kept.moved * 10) / 10
+      swipeLog('type-cancel-keep', { kind: typing.kind, list: typing.list, moved, ...(kept.space ? { space: kept.space } : {}) })
+    }),
+  )
 }
 
 /**

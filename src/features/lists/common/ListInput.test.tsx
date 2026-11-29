@@ -498,7 +498,8 @@ describe('S3 ■34 打ちかけを捨てる（discardListDraft。作者「打ち
     act(() => discardListDraft('routine'))
     expect(atBlur).toEqual(['すとれっち'])
     expect(document.activeElement).not.toBe(input)
-    expect(input.value).toBe('')
+    // 欄の字は変換が終わってから空にする（WebKit は外した後に決める。src/ui/compositionEnd.ts）
+    expect(input.value).toBe('すとれっち')
     // 外れて決まった字は入れない
     typeText(input, 'ストレッチ')
     fireEvent.compositionEnd(input, { data: 'ストレッチ' })

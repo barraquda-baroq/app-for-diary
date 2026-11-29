@@ -13,11 +13,14 @@
 //   保存する。■34 の打ちかけを捨てる時も、その場の直しは捨てない）
 // - 直している間は、Esc と同じやめ方（cancel）を欄ごとに届ける（common/fieldCancel。iPhone・iPad で直している間の端からのフリックは、
 //   Esc と同じく保存せずにやめる。■36。Favorite の 0.6秒の自動保存で保存した分は、Esc と同じく残る）。やめた・終えた後に来た入力の字
-//   （外れた欄へブラウザが変換の途中の字を決めて書いた物）は入れない（保存も、自動保存も、閉じる時の保存もしない）
+//   （外れた欄へブラウザが変換の途中の字を決めて書いた物）は入れない（保存も、自動保存も、閉じる時の保存もしない）。変換の途中に
+//   フリックでやめる時は、先に欄から外し、変換が終わってから欄を閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に
+//   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
+import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
 import { useMediaQuery } from '../../../ui/hooks'
 import { registerFieldCancel } from './fieldCancel'
 
@@ -59,6 +62,8 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
   latest.current = { value, onSave, text, editing }
   const registryKey = useRef(Symbol('inline-edit'))
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** 変換の途中にフリックでやめて、変換が終わってから欄を閉じるのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
 
   /** 打っている字を保存する（空・空白だけ・同じ値は書かない）。保存した・書かなくてよかった時 true、空で戻した時 false */
   const save = useCallback((): boolean => {
@@ -82,6 +87,8 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
       field.current?.focus()
       return
     }
+    closing.current?.()
+    closing.current = null
     latest.current = { ...latest.current, editing: true, text: latest.current.value }
     flushSync(() => {
       setText(latest.current.value)
@@ -110,11 +117,26 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
     stop()
   }, [save, stop])
 
-  // 直している間は、欄のやめ方（Esc と同じ）を届ける（■36）
+  // 直している間は、欄のやめ方（Esc と同じ）を届ける（■36）。変換の途中なら、もうやめたことにして（保存しない・続いて決まる字も
+  // 入れない）先に欄から外し、変換が終わってから欄を閉じる
   useEffect(() => {
     const el = field.current
     if (!editing || !el) return
-    return registerFieldCancel(el, cancel)
+    return registerFieldCancel(el, () => {
+      if (!isComposingIn(el)) {
+        cancel()
+        return
+      }
+      clearTimeout(timer.current)
+      markDraftClean(registryKey.current)
+      latest.current = { ...latest.current, text: latest.current.value, editing: false }
+      el.blur()
+      closing.current?.()
+      closing.current = afterCompositionEnd(el, () => {
+        closing.current = null
+        flushSync(cancel)
+      })
+    })
   }, [editing, cancel])
 
   // 外れる時（行が消えた・幅が替わった）も、打っていた字は保存する
@@ -123,6 +145,8 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
       if (latest.current.editing) save()
       clearTimeout(timer.current)
       markDraftClean(registryKey.current)
+      closing.current?.()
+      closing.current = null
     },
     [save],
   )
