@@ -8,6 +8,9 @@
 // 少しだけ隠れている時は隠れていた分だけ送り（［依頼者］の欄で打っている時は、上の書きかけの入力欄の隠れていた分まで）、すばやく
 // 足す（S の週の中）も同じく保ち（週の中が溢れていない時は、ページも送らない。週の中がいちばん上で送れない時は、送らず記録もしない）、
 // ページのいちばん下ではいちばん下の空きを足して位置を保つ（縮んでページが画面より短くなる時も）。
+// やめた時は打っていた所（そのリスト）を表示中にするので、打っていない次のフリックはそのリストをその場で畳む（見出しを指で画面の
+// 真ん中まで動かした時も、マンスリーのいちばん上で見出しの［▾］で開いてキーボードの送りで見出しが画面の真ん中ほどに来た時も。3.5・
+// 22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え」）。
 // Android（Pixel 7）・PC の［戻る］は今までどおり（打っていても畳む・閉じるかを聞く）。iPhone は Chromium に iPhone の UA（ブラウザの
 // 履歴は1つのまま）、iPad は縦向き（M）・横向き（L）の UA。指は e2e/helpers.ts の
 // edgeFlick（iPhone と同じく 12px で pointer を取り消す合成した指）で、打っている欄の上から始めない高さ（欄の上からはフリックに
@@ -18,6 +21,8 @@ import { LIST_IDS, listData, LONG_FAVORITE_ID, longFavorites } from './fixtures/
 import {
   collectDiagnosticsOnFailure,
   edgeFlick,
+  fakeKeyboard,
+  fingerScroll,
   goBack,
   historyCalls,
   historySettled,
@@ -26,6 +31,8 @@ import {
 } from './helpers'
 import {
   expectCollapsed,
+  LIST_NAMES,
+  listFold,
   listInput,
   listSection,
   listTestIds,
@@ -100,14 +107,23 @@ async function typeInto(page: Page, list: ListName, text: string) {
   await draftStored(page, list, text)
 }
 
-/** そのリストを切り替えの列で開いて先頭へ（scroll の時は、続けて見出しを画面の真ん中まで手で動かす） */
+/**
+ * そのリストを切り替えの列で開いて先頭へ（scroll の時は、続けて見出しを画面の真ん中まで指で動かす。本物の指なので、切り替えの列で
+ * 移った後の固定も外れ、表示中は見えている高さで決め直す）
+ */
 async function showList(page: Page, list: ListName, how: 'switch' | 'scroll') {
   await openStackedList(page, list)
   if (how === 'scroll') {
-    await page.evaluate((id) => {
-      const head = document.querySelector(`[data-testid="${id}"] .list-head`)!.getBoundingClientRect()
-      window.scrollBy(0, Math.round(head.top - window.innerHeight / 2))
-    }, listTestIds.section(list))
+    const top = await listSection(page, list)
+      .locator('.list-head')
+      .first()
+      .evaluate((e) => e.getBoundingClientRect().top)
+    await fingerScroll(page, Math.round((page.viewportSize()?.height ?? 800) / 2 - top))
+    const moved = await listSection(page, list)
+      .locator('.list-head')
+      .first()
+      .evaluate((e) => e.getBoundingClientRect().top)
+    expect(moved, '見出しは画面の真ん中ほど').toBeGreaterThan(top + 150)
   }
   await pageScrollStill(page)
 }
@@ -141,7 +157,7 @@ test.describe('■36 iPhone: 打っている間の端からのフリックは入
 
   for (const list of ['routine', 'task', 'favorite'] as const) {
     for (const how of ['switch', 'scroll'] as const) {
-      test(`${list}（${how === 'switch' ? '切り替えの列で開いた' : '見出しを画面の真ん中まで手で動かした'}）: 打って左の端から・右の端から払うと、打ちかけ・チップ・書きかけを消して欄から外すだけ（行き先・モード・ページの位置・履歴の数はそのまま、リストは開いたまま）。打っていない次のフリックは今までどおり`, async ({
+      test(`${list}（${how === 'switch' ? '切り替えの列で開いた' : '見出しを画面の真ん中まで指で動かした'}）: 打って左の端から・右の端から払うと、打ちかけ・チップ・書きかけを消して欄から外すだけ（行き先・モード・ページの位置・履歴の数はそのまま、リストは開いたまま）。打っていない次のフリックは、そのリストをその場で畳む（モードは回さない）`, async ({
         page,
       }) => {
         await spyHistory(page)
@@ -156,16 +172,15 @@ test.describe('■36 iPhone: 打っている間の端からのフリックは入
           await expect(page.getByTestId('view-month')).toBeVisible()
           if (list === 'task') await expect(page.getByTestId(listTestIds.taskChip('due'))).toHaveText('締め切り日')
         }
-        // 打っていない時のフリック: 見ている所がこのリストなら畳み（■34）、ほかならモードを回す（リストは開いたまま）
-        const shownHere = (await page.getByTestId(`top-jump-${list}`).getAttribute('aria-current')) === 'true'
+        // 打っていない時のフリック: やめた時に打っていた所（このリスト）を表示中にしているので、このリストをその場で畳む（■34。
+        // モードは回さない・ページも動かさない。3.5）
+        await expect(page.getByTestId(`top-jump-${list}`)).toHaveAttribute('aria-current', 'true')
+        const y = await scrollY(page)
         await edgeFlick(page, 'left', { y: await flickY(page, listInput(page, list)) })
-        if (shownHere) {
-          await expectCollapsed(page, list, true)
-          await expect(page.getByTestId('view-month')).toBeVisible()
-        } else {
-          await expect(page.getByTestId('view-week')).toBeVisible()
-          await expectCollapsed(page, list, false)
-        }
+        await expectCollapsed(page, list, true)
+        await expect(page.getByTestId('view-month')).toBeVisible()
+        await settled(page)
+        expect(Math.abs((await scrollY(page)) - y)).toBeLessThanOrEqual(1)
         await historySettled(page)
         expect(await historyLength(page)).toBe(length)
         expect(await historyCalls(page)).toEqual([])
@@ -959,28 +974,102 @@ test.describe(
 
 // ---------- キーボード（作り物の visualViewport。src/ui/keyboardInset.ts） ----------
 
-/**
- * 画面キーボードが出た時と同じく、見えている範囲（visualViewport）の高さを縮め（by px）、上の端を top px 下げて知らせる（iOS は
- * キーボードが出たまま見えている所が縦に動くと、高さはそのままで offsetTop を替えて scroll を送る。--kb は by − top になる）。
- * --kb の値を返す
- */
-function fakeKeyboard(page: Page, by: number, top = 0, type: 'resize' | 'scroll' = 'resize'): Promise<string> {
-  return page.evaluate(
-    async ({ by, top, type }) => {
-      const vv = window.visualViewport!
-      const full = window.innerHeight
-      Object.defineProperty(vv, 'height', { configurable: true, get: () => full - by })
-      Object.defineProperty(vv, 'offsetTop', { configurable: true, get: () => top })
-      vv.dispatchEvent(new Event(type))
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      return getComputedStyle(document.documentElement).getPropertyValue('--kb').trim()
-    },
-    { by, top, type },
-  )
-}
-
 /** 欄の下の端（見えている所の上から） */
 const bottomOf = (target: Locator) => target.evaluate((e) => e.getBoundingClientRect().bottom)
+
+// ---------- 作者の流れ: 見出しの［▾］で開いたリストに打ち、払ってやめてから、もう一度払う（3.5・22. の「段階3の2回目の答えの結合の版
+// （c36306b）を試した答え」） ----------
+
+/**
+ * キーボードの高さ（px。iPhone 440×956 は✓の列も入れて 336、iPad の縦向きは 400。iPad にキーボードをつないでいる時は、画面の下に
+ * 出る候補の列だけの 70）
+ */
+const KEYBOARD = { iphone: 336, ipad: 400, ipadBar: 70 } as const
+
+/**
+ * マンスリーのいちばん上（スクロールしていない）で、そのリストを見出しの［▾］で開き（切り替えの列では移らない）、入力欄を押して
+ * キーボードを出し（作り物の visualViewport。入力欄がキーボードの上まで送られ、見出しは画面の真ん中ほどに来る。reveal が false の時は、
+ * キーボードが低くて送らない）、字を打ってから端から払う（入力をやめるだけ）。キーボードを閉じた後も切り替えの列の下線はそのリストで、
+ * もう一度払うとそのリストをその場で畳む（モードはそのまま・ページも動かない）。前の決め方では、見出しが切り替えの列のすぐ下に無いので
+ * 下線はカレンダーで、モードが替わった
+ */
+async function typedThenFold(page: Page, list: ListName, keyboard: number, { reveal = true }: { reveal?: boolean } = {}) {
+  await spyHistory(page)
+  await openLists(page, MONTH)
+  const length = await historyLength(page)
+  expect(await scrollY(page)).toBe(0)
+  await listFold(page, list).tap()
+  await expectCollapsed(page, list, false)
+  await pageScrollStill(page)
+  const input = listInput(page, list)
+  await input.tap()
+  await expect(input).toBeFocused()
+  const y0 = await scrollY(page)
+  await expect.poll(() => fakeKeyboard(page, keyboard)).toBe(`${keyboard}px`)
+  await pageScrollStill(page)
+  if (reveal) expect(await scrollY(page), 'キーボードの上まで入力欄を送った').toBeGreaterThan(y0)
+  else expect(await scrollY(page), 'キーボードが低いので送らない').toBe(y0)
+  await page.keyboard.type('払ってやめる字')
+  await draftStored(page, list, '払ってやめる字')
+  const before = { hash: await hashOf(page), y: await scrollY(page), length }
+  await edgeFlick(page, 'right', { y: await flickY(page, input) })
+  await onlyCancelled(page, list, before)
+  // キーボードが閉じる
+  expect(await fakeKeyboard(page, 0)).toBe('0px')
+  await pageScrollStill(page)
+  await expect(page.getByTestId(`top-jump-${list}`)).toHaveAttribute('aria-current', 'true')
+  const y = await scrollY(page)
+  await edgeFlick(page, 'left', { y: await flickY(page, input) })
+  await expectCollapsed(page, list, true)
+  await expect(page.getByTestId('view-month')).toBeVisible()
+  await settled(page)
+  expect(await hashOf(page)).toBe(MONTH)
+  expect(Math.abs((await scrollY(page)) - y)).toBeLessThanOrEqual(1)
+  expect(await historyLength(page)).toBe(length)
+  expect(await historyCalls(page)).toEqual([])
+}
+
+test.describe(
+  '作者の流れ: マンスリーのいちばん上で見出しの［▾］で開いたリストに打って払ってやめた後、もう一度払うとそのリストを畳む（iPhone 440×956。Chromium に iPhone の UA）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+    for (const list of LIST_NAMES) {
+      // Routine List の物は CI の WebKit でも流す
+      test(
+        `${list}: キーボードの送りで見出しが画面の真ん中ほどに来ていても、やめた後の下線は ${list} で、次のフリックで畳む（モードは回さない）`,
+        list === 'routine' ? { tag: ['@ios'] } : {},
+        async ({ page, browserName }) => {
+          test.slow(browserName === 'webkit', 'CI の WebKit はソフトウェアの描画で重い')
+          await typedThenFold(page, list, KEYBOARD.iphone)
+        },
+      )
+    }
+  },
+)
+
+test.describe(
+  '作者の流れ: 見出しの［▾］で開いたリストに打って払ってやめた後、もう一度払うとそのリストを畳む（iPad の縦向き 820×1180・M。Chromium に iPad の UA）',
+  { tag: ['@m'] },
+  () => {
+    test.use({ userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true })
+
+    for (const list of LIST_NAMES) {
+      test(`${list}: キーボードの高さで見え方が半分ずつほどでも、やめた後の下線は ${list} で、次のフリックで畳む（モードは回さない）`, async ({
+        page,
+      }) => {
+        await typedThenFold(page, list, KEYBOARD.ipad)
+      })
+    }
+
+    test('キーボードをつないでいて候補の列（70px）だけが出る時: 入力欄は送られず、カレンダーの方が大きく見えたままでも、やめた後の下線は打っていた Routine List で、次のフリックで畳む（キーボードの高さに頼らない）', async ({
+      page,
+    }) => {
+      await typedThenFold(page, 'routine', KEYBOARD.ipadBar, { reveal: false })
+    })
+  },
+)
 
 test.describe('■36 キーボードが出た時の送り方（作り物の visualViewport。■36 の報告の直し）', { tag: ['@s'] }, () => {
   test.use({ userAgent: IPHONE_UA })

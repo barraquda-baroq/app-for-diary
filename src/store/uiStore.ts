@@ -192,8 +192,9 @@ interface StackedListsState {
   collapsed: Record<ListKey, boolean>
   setCollapsed: (key: ListKey, collapsed: boolean) => void
   /**
-   * 切り替えの列で選ばれている物（見ている所。スクロールの位置で決め、押した直後は押した物。3.5）。S・M のトップの画面
-   * （StackedTop）が出している間に書き、L・ほかの画面・S の全面の MIM では 'calendar'。開いている間だけ保つ（端末に覚えない）
+   * 切り替えの列で選ばれている物（表示中。見えている所にいちばん大きく見えている区切りで、押した直後は押した物、iPhone・iPad で
+   * 打っている間のフリックでやめた後は打っていた所。3.5）。S・M のトップの画面（StackedTop）が出している間に書き、L・ほかの画面・
+   * S の全面の MIM では 'calendar'。開いている間だけ保つ（端末に覚えない）
    */
   shown: PaneKey
   setShown: (shown: PaneKey) => void

@@ -8,8 +8,9 @@
 //   始まる。MIM は、M ではカレンダーの区切りが MIM に替わり、S ではカレンダーとリストと切り替えの列の代わりに全面で開く。
 // 3つのリストは src/features/lists の枠（common/ListSection: 見出し・数・畳む・開く）に各リストの中身（*ListBody）を置く。まだ済んで
 // いない数は lists/counts.ts の useListCounts で1回だけ数えて、見出しと切り替えの列に渡す（畳んでいるリストも数える）。
-// S・M では、切り替えの列で選ばれている物（見ている所）と積んだ所の形（幅・S の全面の MIM か）を useStackedLists の shown・layout に
-// 出し（■34 の「開いているリスト」を決める。src/features/top/listBack.ts）、その場で畳む関数（stackedFold.ts）を届ける。
+// S・M では、切り替えの列で選ばれている物（表示中。見えている所にいちばん大きく見えている区切り。3.5）と積んだ所の形（幅・S の全面の
+// MIM か）を useStackedLists の shown・layout に出し（■34 の「開いているリスト」を決める。src/features/top/listBack.ts）、その場で畳む
+// 関数と、打っている間のフリックでやめた時に表示中を打っていた所へ留める関数（stackedFold.ts）を届ける。
 // ドラッグの入れ物（features/dnd の TopDnd）は L と S・M の両方を包む（幅が替わっても同じ物が残る）。
 // カレンダーの領域は src/features/calendar/common/CalendarView（行き先・操作の列・モードの画面）、小さな画面は、カレンダーから開いた
 // 登録・詳細が SheetHost（MIM を開いている間は置かない）、リストから開いた物（「タスク」の詳細・ルーチンとやりたいことの［詳しく］・
@@ -18,6 +19,7 @@
 // （typingCancel.ts）。MIM（段階4）はまだ無い
 import { useEffect, useId, useRef, useState, type ComponentType } from 'react'
 import { useLocation } from 'react-router-dom'
+import { edgePressing, onEdgePressEnd } from '../../history/edgeFlick'
 import { calendarModeOf, isMimPath } from '../../routes'
 import { useCalendarUi, usePrefs, useStackedLists, type ListKey, type PaneKey } from '../../store/uiStore'
 import { useDocumentTitle, useWidthClass, type WidthClass } from '../../ui/hooks'
@@ -37,7 +39,8 @@ import { RoutineListBody } from '../lists/routine/RoutineListBody'
 import { TaskListBody } from '../lists/task/TaskListBody'
 import type { ListBodyProps, ListCounts } from '../lists/types'
 import { MimPlaceholder } from './MimPlaceholder'
-import { foldScrollTop, foldSpacerHeight, provideStackedFold } from './stackedFold'
+import { seenHeight, shownPane, type PaneBox } from './stackModel'
+import { foldScrollTop, foldSpacerHeight, noteShown, provideShownHold, provideStackedFold, type ShownBy } from './stackedFold'
 import { useTypingFlick } from './typingCancel'
 import './top.css'
 
@@ -163,9 +166,12 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   // S の MIM は全面（切り替えの列とリストを隠す）
   const fullMim = width === 'S' && mimOpen
   const switcher = useRef<HTMLElement>(null)
+  const stack = useRef<HTMLDivElement>(null)
   const [current, setCurrent] = useState<PaneKey>('calendar')
-  // 切り替えで移った区切り。自分でスクロールし始めるまでは、位置ではなくこれを表示中とする（NS のホームのスマホと同じ）
+  // 表示中に留めた区切り（切り替えで移った物・打っている間のフリックでやめた時に打っていた所）と留めた訳。次に画面に触れてページが
+  // 動くまでは、見えている高さではなくこれを表示中とする（NS のホームのスマホと同じ）
   const pinned = useRef<PaneKey | null>(null)
+  const pinnedBy = useRef<Exclude<ShownBy, 'view'>>('jump')
   const timer = useRef(0)
   /** 切り替えの列で飛んだ後、止まるのを待って合わせ直す描画の番号 */
   const settleFrame = useRef(0)
@@ -173,25 +179,42 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   /** スクロールの位置から表示中を決め直す（下の見張りが入れる） */
   const update = useRef<() => void>(() => {})
 
-  // どれを表示中かはスクロールの位置で決める（その区切りの見出しが切り替えの列のすぐ下にある物）
+  /**
+   * 見えている所: 切り替えの列の下の端から、レイアウトの表示領域の下の端（innerHeight と documentElement.clientHeight の大きい方。
+   * iPhone・iPad で打っている間のキーボードの分は引かない）まで
+   */
+  const viewBand = () => ({
+    top: switcher.current?.getBoundingClientRect().bottom ?? 0,
+    bottom: Math.max(window.innerHeight, document.documentElement.clientHeight),
+  })
+  /** 区切りの今の縦の位置（上から順） */
+  const paneBoxes = (): PaneBox[] =>
+    PANES.flatMap((k) => {
+      const r = document.getElementById(paneId(k))?.getBoundingClientRect()
+      return r ? [{ key: k, top: r.top, bottom: r.bottom }] : []
+    })
+  /** 表示中を決めた時の形を控える（記録の list-decide） */
+  const note = (by: ShownBy, k: PaneKey, band: { top: number; bottom: number }, boxes: PaneBox[]) => {
+    const box = boxes.find((b) => b.key === k)
+    noteShown({ by, seen: Math.round(box ? seenHeight(band, box) : 0), band: Math.round(band.bottom - band.top) })
+  }
+
+  // どれを表示中かは、見えている所に見えている高さがいちばん大きい区切りで決める（stackModel.ts の shownPane。スクロールした時・
+  // 区切りの大きさが替わった時（見出しの［▾］で開け閉めした・行が増えた・月の行の数が替わった）・端に置いた指を離した時に決め直す）
   useEffect(() => {
     if (fullMim) return
     let raf = 0
     const decide = () => {
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
-        if (pinned.current) {
-          setCurrent(pinned.current)
-          return
-        }
-        // 区切りの上の端が、切り替えの列の下の端（＋飛んだ時の間の 12px と少しのゆとり）より上に来た物のうち、いちばん下の物
-        const line = (switcher.current?.getBoundingClientRect().bottom ?? 0) + 16
-        let next: PaneKey = 'calendar'
-        for (const k of PANES) {
-          const top = document.getElementById(paneId(k))?.getBoundingClientRect().top
-          if (top !== undefined && top <= line) next = k
-        }
-        setCurrent(next)
+        // 画面の端に指を置いている間（iPhone・iPad の端からのフリック）は決め直さない（払う指でページが少し動いても、指を置いた時の
+        // 表示中で畳むか決める。離した後に決め直す）
+        if (edgePressing()) return
+        const band = viewBand()
+        const boxes = paneBoxes()
+        const k = pinned.current ?? shownPane(band, boxes)
+        setCurrent(k)
+        note(pinned.current ? pinnedBy.current : 'view', k, band, boxes)
       })
     }
     update.current = decide
@@ -199,6 +222,9 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
       pinned.current = null
     }
     decide()
+    const offPress = onEdgePressEnd(decide)
+    const sizes = typeof ResizeObserver === 'undefined' || !stack.current ? null : new ResizeObserver(decide)
+    if (stack.current) sizes?.observe(stack.current)
     window.addEventListener('scroll', decide, { passive: true })
     window.addEventListener('resize', decide)
     window.addEventListener('wheel', release, { passive: true })
@@ -208,6 +234,9 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
     return () => {
       cancelAnimationFrame(raf)
       update.current = () => {}
+      noteShown(null)
+      offPress()
+      sizes?.disconnect()
       window.removeEventListener('scroll', decide)
       window.removeEventListener('resize', decide)
       window.removeEventListener('wheel', release)
@@ -226,7 +255,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
     [],
   )
 
-  // 見ている所と積んだ所の形を出す（■34 の「開いているリスト」。L・ほかの画面へ移ると、見ている所はカレンダー・形は無しに戻す）
+  // 表示中と積んだ所の形を出す（■34 の「開いているリスト」。L・ほかの画面へ移ると、表示中はカレンダー・形は無しに戻す）
   useEffect(() => {
     useStackedLists.getState().setShown(fullMim ? 'calendar' : current)
   }, [current, fullMim])
@@ -240,6 +269,27 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
       lists.setLayout(null)
     },
     [],
+  )
+
+  // iPhone・iPad で打っている間のフリックでやめた時（■36。typingCancel.ts）は、打っていた所を表示中に留める（ページは動かさない。
+  // 切り替えで移った時と同じく、次に画面に触れてページが動くまで。打っていた所が見えている所の外なら留めない）。続けてもう一度払うと、
+  // そのリストを畳む（キーボードの高さで見え方が替わっても）
+  useEffect(
+    () =>
+      provideShownHold((k) => {
+        if (fullMim) return
+        const band = viewBand()
+        const boxes = paneBoxes()
+        const box = boxes.find((b) => b.key === k)
+        if (!box || seenHeight(band, box) <= 0) return
+        pinned.current = k
+        pinnedBy.current = 'typed'
+        window.clearTimeout(timer.current)
+        cancelAnimationFrame(settleFrame.current)
+        setCurrent(k)
+        note('typed', k, band, boxes)
+      }),
+    [fullMim],
   )
 
   // その場で畳む（■34。stackedFold.ts の foldListInPlace）
@@ -263,7 +313,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
         window.clearTimeout(timer.current)
         cancelAnimationFrame(settleFrame.current)
         lists.setCollapsed(k, true)
-        // 畳む動き（180ms）でページが縮んでから、見ている所を決め直す
+        // 畳む動き（180ms）でページが縮んでから、表示中を決め直す
         update.current()
         timer.current = window.setTimeout(() => update.current(), FOLD_MS + 40)
       }),
@@ -272,6 +322,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
 
   const jumpTo = (k: PaneKey) => {
     pinned.current = k
+    pinnedBy.current = 'jump'
     setCurrent(k)
     // 畳んでいるリストを押した時は、そのリストを開いてから先頭へスクロールする（docs/SPEC.md の 3.5。→22 の I8）
     const lists = useStackedLists.getState()
@@ -369,7 +420,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
           ))}
         </nav>
       ) : null}
-      <div className="top-stack">
+      <div ref={stack} className="top-stack">
         <section
           id={paneId('calendar')}
           className="top-pane top-calendar"

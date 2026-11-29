@@ -40,6 +40,7 @@ import { useCurrentLocation } from '../calendar/common/sheets'
 import { fieldCancelOf } from '../lists/common/fieldCancel'
 import { discardListDraft } from '../lists/common/listDraft'
 import { type Kept, measureKeep } from './keepOnScreen'
+import { holdShown } from './stackedFold'
 
 /** 端に指を置いた時に打っていた物を、指を離した後もその押しの物とみなす長さ（ms。common/listPopups の PRESS_GRACE_MS と同じ） */
 export const TYPING_GRACE_MS = 300
@@ -96,6 +97,8 @@ export function cancelTypingOnFlick(): boolean {
     swipeLog('type-cancel', { kind: pressed.kind, list: pressed.list, gone: true })
     // リストの入力欄から外れていた（［足す］が変換を決めるために外した）: その打ちかけも捨てる。もう閉じた物はそのまま
     if (pressed.kind === 'list-input' && pressed.list && onTop?.()) discardListDraft(pressed.list)
+    // やめた後は、打っていた所（そのリスト。すばやく足すはカレンダー）を表示中に留める（次のフリックでそのリストを畳む。3.5）
+    holdShown(pressed.list ?? 'calendar')
     return true
   }
   swipeLog('type-cancel', { kind: typing.kind, list: typing.list })
@@ -104,6 +107,7 @@ export function cancelTypingOnFlick(): boolean {
   if (typing.kind === 'quick-add') {
     cancelQuickAddByFlick()
     if (keep) keepAfterCancel(keep, typing)
+    holdShown('calendar')
     return true
   }
   if (typing.kind === 'list-input' && typing.list) discardListDraft(typing.list)
@@ -112,6 +116,7 @@ export function cancelTypingOnFlick(): boolean {
   const active = document.activeElement
   if (active instanceof HTMLElement && isTextEntry(active)) active.blur()
   if (keep) keepAfterCancel(keep, typing)
+  holdShown(typing.list ?? 'calendar')
   return true
 }
 

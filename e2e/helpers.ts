@@ -737,11 +737,13 @@ export async function touchPath(page: Page, points: Point[], { stepMs = 12, via 
  * 動くと縦のスクロールを始めて pointer を取る（pointercancel）が、touch の出来事は離すまで送り続ける。points の初めの点で押し、
  * 押した所から cancelAt（px）動いた所で pointercancel を送り、その後は touchmove だけ、最後の点で touchend。どの出来事も押した所の
  * 要素に送る（document まで伝わる。押した要素が外れた後の touch の出来事は、本物と同じく外れた要素へ）。Chromium・WebKit の
- * どちらでも同じ合成した出来事（スクロールはしない）。Touch を作れないブラウザでは、座標を持たせた Event を送る
+ * どちらでも同じ合成した出来事（スクロールはしない）。Touch を作れないブラウザでは、座標を持たせた Event を送る。
+ * follow の時は、pointer を取り消した後（縦のスクロールを始めた後）の指の縦の動きの分だけ、ページも送る（iPhone の WebKit と同じく、
+ * 指が下へ動くとページは上へ戻り、見えている物が下りる。edgeFlickDrifting）
  */
-export async function iosCancelledTouch(page: Page, points: Point[], { cancelAt = 12, stepMs = 12 } = {}) {
+export async function iosCancelledTouch(page: Page, points: Point[], { cancelAt = 12, stepMs = 12, follow = false } = {}) {
   await page.evaluate(
-    async ({ points, cancelAt, stepMs }) => {
+    async ({ points, cancelAt, stepMs, follow }) => {
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
       const [first] = points
       const target = document.elementFromPoint(first.x, first.y) ?? document.body
@@ -791,20 +793,23 @@ export async function iosCancelledTouch(page: Page, points: Point[], { cancelAt 
       pointer('pointerdown', first, 1)
       touch('touchstart', first, false)
       let cancelled = false
+      let prev = first
       for (const p of points.slice(1)) {
         await wait(stepMs)
+        if (follow && cancelled) window.scrollBy({ top: -(p.y - prev.y), behavior: 'instant' })
         if (!cancelled && Math.hypot(p.x - first.x, p.y - first.y) >= cancelAt) {
           pointer('pointercancel', p, 0)
           cancelled = true
         }
         if (!cancelled) pointer('pointermove', p, 1)
         touch('touchmove', p, false)
+        prev = p
       }
       const last = points[points.length - 1]
       if (!cancelled) pointer('pointerup', last, 0)
       touch('touchend', last, true)
     },
-    { points, cancelAt, stepMs },
+    { points, cancelAt, stepMs, follow },
   )
 }
 
@@ -831,6 +836,84 @@ export async function edgeFlick(
   if (touchVia(page, via) === 'cdp') await cdpTouch(page, points, 0, 12)
   else await iosCancelledTouch(page, points)
   await page.waitForTimeout(EDGE_CLICK_GUARD_MS + 20)
+}
+
+/**
+ * iPhone の WebKit のように、払う指の縦の動きにページがついて動く時の端からのフリック（docs/SPEC.md の 3.5・3.7）: edgeFlick と同じ
+ * 合成した指で、横へ dx 払いながら指を drift px 下へ（負なら上へ）逸らし、pointer を取り消した後は指の縦の動きの分だけページも送る
+ * （iosCancelledTouch の follow。Chromium の本物の指は、端からの横の払いでページを動かさないので、この道具が送る）
+ */
+export async function edgeFlickDrifting(
+  page: Page,
+  side: 'left' | 'right',
+  drift: number,
+  { y, dx = 160, inset = 3 }: { y?: number; dx?: number; inset?: number } = {},
+): Promise<void> {
+  const size = page.viewportSize() ?? { width: 390, height: 844 }
+  const yy = y ?? Math.round(size.height * 0.55)
+  const x0 = side === 'left' ? inset : size.width - inset
+  const points = path({ x: x0, y: yy }, { x: x0 + (side === 'left' ? dx : -dx), y: yy + drift }, 10)
+  await iosCancelledTouch(page, points, { follow: true })
+  await page.waitForTimeout(EDGE_CLICK_GUARD_MS + 20)
+}
+
+/** ページの縦の位置が、続けて 10コマ同じになるまで待つ（ページの中の描画で数える） */
+function pageStill(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let last = window.scrollY
+        let still = 0
+        const tick = () => {
+          if (window.scrollY === last) still += 1
+          else {
+            still = 0
+            last = window.scrollY
+          }
+          if (still >= 10) resolve()
+          else requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      }),
+  )
+}
+
+/**
+ * 指でページを縦に動かす（CDP の本物のタッチ。Chromium だけ。docs/SPEC.md の 3.5）: 画面の横の真ん中で、指を dy px 動かす（正は指を
+ * 下へ。ページは上へ戻り、見えている物が下りる）。ゆっくり動かし、止めてから離す（はじいた動きを残さない）。本物の指と同じく
+ * touchstart が来るので、切り替えの列で飛んだ後の固定も外れる。ページが止まるまで待つ（動く長さは、ブラウザが指の初めの遊びを
+ * 引くので dy より少し短いことがある）
+ */
+export async function fingerScroll(page: Page, dy: number, { x, y }: { x?: number; y?: number } = {}): Promise<void> {
+  if (!isChromium(page)) throw new Error('fingerScroll は Chromium の本物のタッチで動かす')
+  const size = page.viewportSize() ?? { width: 390, height: 844 }
+  const xx = x ?? Math.round(size.width / 2)
+  const y0 = y ?? Math.round(size.height * (dy > 0 ? 0.3 : 0.75))
+  const points = path({ x: xx, y: y0 }, { x: xx, y: y0 + dy }, Math.max(4, Math.ceil(Math.abs(dy) / 8)))
+  const last = points[points.length - 1]
+  for (let i = 0; i < 6; i++) points.push(last)
+  await cdpTouch(page, points, 0, 16)
+  await pageStill(page)
+}
+
+/**
+ * 画面キーボードが出た時と同じく、見えている範囲（visualViewport）の高さを縮め（by px）、上の端を top px 下げて知らせる（iOS は
+ * キーボードが出たまま見えている所が縦に動くと、高さはそのままで offsetTop を替えて scroll を送る。--kb は by − top になる）。
+ * by が 0 ならキーボードを閉じた形。--kb の値を返す（src/ui/keyboardInset.ts）
+ */
+export function fakeKeyboard(page: Page, by: number, top = 0, type: 'resize' | 'scroll' = 'resize'): Promise<string> {
+  return page.evaluate(
+    async ({ by, top, type }) => {
+      const vv = window.visualViewport!
+      const full = window.innerHeight
+      Object.defineProperty(vv, 'height', { configurable: true, get: () => full - by })
+      Object.defineProperty(vv, 'offsetTop', { configurable: true, get: () => top })
+      vv.dispatchEvent(new Event(type))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return getComputedStyle(document.documentElement).getPropertyValue('--kb').trim()
+    },
+    { by, top, type },
+  )
 }
 
 /**

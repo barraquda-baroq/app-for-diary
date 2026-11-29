@@ -13,8 +13,12 @@
 // - 見ている所（切り替えの列で選ばれた物）は、畳んだ後のスクロールの位置で今までの決まりどおりに決め直す（切り替えで固定していた物は外す）
 // - 履歴は動かさない。StackedTop を出していない（L・ほかの画面・S の全面の MIM）・そのリストをもう畳んでいる時は何もしない
 // 区切りの id・固定の印・見ている所の決め直し・いちばん下の空きは StackedTop（TopPage.tsx）が持つので、StackedTop が出している間
-// provideStackedFold で畳む関数を届ける
-import type { ListKey } from '../../store/uiStore'
+// provideStackedFold で畳む関数を届ける。
+// 同じく StackedTop が届ける物: 表示中（切り替えの列の下線。3.5）を、iPhone・iPad で打っている間のフリックでやめた時に打っていた所へ
+// 留める関数（provideShownHold・holdShown。typingCancel.ts が呼ぶ。留め方は切り替えの列で押した直後と同じで、次に画面に触れてページが
+// 動くまで。打っていた所が見えている所の外なら留めない）。表示中を最後に決めた時の形（noteShown・lastShown。決め方と、その区切りが
+// 見えている高さ・見えている所の高さ）は、記録の list-decide（listBack.ts）が読む
+import type { ListKey, PaneKey } from '../../store/uiStore'
 
 type Folder = (list: ListKey) => void
 
@@ -31,6 +35,45 @@ export function provideStackedFold(fn: Folder): () => void {
 /** そのリストをページの位置を跳ばさずに畳む（上の決まり。StackedTop が無ければ何もしない） */
 export function foldListInPlace(list: ListKey): void {
   folder?.(list)
+}
+
+type Holder = (pane: PaneKey) => void
+
+let holder: Holder | null = null
+
+/** StackedTop が出している間、表示中をその区切りに留める関数を届ける（戻り値で外す） */
+export function provideShownHold(fn: Holder): () => void {
+  holder = fn
+  return () => {
+    if (holder === fn) holder = null
+  }
+}
+
+/** 表示中を打っていた所に留める（ページは動かさない。StackedTop が無い L・ほかの画面・S の全面の MIM では何もしない） */
+export function holdShown(pane: PaneKey): void {
+  holder?.(pane)
+}
+
+/** 表示中の決め方: 切り替えの列で押した物に留めた・打っていた所に留めた・見えている高さで決めた */
+export type ShownBy = 'jump' | 'typed' | 'view'
+
+/** 表示中を決めた時の形（seen はその区切りが見えている高さ、band は見えている所の高さ。px に丸める） */
+export interface ShownNote {
+  by: ShownBy
+  seen: number
+  band: number
+}
+
+let shownNote: ShownNote | null = null
+
+/** 表示中を決めた時の形を控える（StackedTop が決めるたびに。外れる時は null） */
+export function noteShown(note: ShownNote | null): void {
+  shownNote = note
+}
+
+/** 表示中を最後に決めた時の形（まだ決めていない・StackedTop が無い時は null） */
+export function lastShown(): ShownNote | null {
+  return shownNote
 }
 
 /**
