@@ -6,7 +6,8 @@
 // 「進む」は何もせず、■25（もう一度［戻る］で閉じる）も構えない。畳んだ後・カレンダーを見ている時は今までどおり（モードを回す・
 // 閉じるかを聞く）。見ているリストは、切り替えの列の下線（表示中）と同じで、見えている所にいちばん大きく見えている区切り（3.5）:
 // 見出しを指（PC はホイール）で4分の1ほど下まで戻しても・2つ開いていて下の方が大きく見えていても、そのリストを畳む。iPhone で
-// 払う指の縦の動きにページがついて動いても、指を置いた時の物を畳む（22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え」）。iPhone・iPad で打っている間（入力欄・行の中で直している欄にフォーカスがある間）のフリックは、打っていた物を
+// 払う指の縦の動きにページがついて動いても、指を置いた時の物を畳む。切り替えの列で短いリストへ移った後は、行のチェックを押しても
+// ページが動くまでそのリストを畳む（22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え」）。iPhone・iPad で打っている間（入力欄・行の中で直している欄にフォーカスがある間）のフリックは、打っていた物を
 // やめて欄から外すだけで、畳むのは次のフリック（■36。e2e/typing-flick.spec.ts）。リストの［詳しく］は L では右の列の上のパネル、
 // S・M では下からのシートで、「戻る」・フリック・Esc・外を押す・［×］で閉じ、読み込み直すと開き直し、幅を替えても閉じない。
 // iPhone は Chromium に iPhone の UA（ブラウザの履歴は1つのまま: history.length が開いた時のまま・積む・戻る・進むを一度も呼ばない）。
@@ -15,6 +16,7 @@
 // リストの行・「…」の［詳しく］・［予定にする］が要るテストは、先にその行が出ていることを確かめる（出ていなければ失敗にする。行は
 // 各リストの中身が出す）
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
+import type { AppData, Item } from '../src/domain/types'
 import { EDGE_ZONE_CHOICES, EDGE_ZONE_PX } from '../src/features/calendar/common/swipe'
 import { FOLD_MS } from '../src/features/lists/listInfo'
 import { EDGE_ZONE_KEY } from '../src/history/edgeZone'
@@ -1005,3 +1007,81 @@ test.describe('S3 表示中のリストを畳む（タブレットの［戻る�
     await expect(closeDialog(page)).toHaveCount(0)
   })
 })
+
+// ---------- 切り替えの列で短いリストへ移った後: ページが動くまでは押した物のまま（3.5） ----------
+
+/** Routine List は1件だけ、Task List は作り物より 30件多い（短いリストのすぐ下に、大きく開いたリスト） */
+function shortAboveLong(): Partial<AppData> {
+  const base = listData()
+  const t0 = base.items[LIST_IDS.printDocs]
+  const items: Record<string, Item> = {}
+  for (let i = 0; i < 30; i++) {
+    const id = `more-t-${i}`
+    items[id] = {
+      ...t0,
+      id,
+      title: `書類の整理 ${i + 1}`,
+      order: t0.order + 1000 + i,
+      createdAt: t0.createdAt + 1000 + i,
+      updatedAt: t0.updatedAt + 1000 + i,
+    }
+  }
+  return { routines: { [LIST_IDS.stretch]: base.routines[LIST_IDS.stretch] }, routineChecks: {}, items }
+}
+
+/**
+ * Task List を開いてから、切り替えの列で1件だけの Routine List へ移る（下の Task List の方が大きく見えている）。Routine List の行の
+ * チェックを押して（ページは動かない）も、下線は Routine List のまま
+ */
+async function jumpToShortThenCheck(page: Page, press: 'tap' | 'click') {
+  await openLists(page, MONTH, { extra: shortAboveLong() })
+  await showList(page, 'task')
+  await showList(page, 'routine')
+  const seen = await seenHeights(page)
+  expect(seen.task, JSON.stringify(seen)).toBeGreaterThan(seen.routine)
+  const y = await page.evaluate(() => window.scrollY)
+  const check = page.getByTestId(listTestIds.rowCheck('routine', LIST_IDS.stretch))
+  if (press === 'tap') await check.tap()
+  else await check.click()
+  await afterFold(page)
+  await scrollSettled(page)
+  expect(await page.evaluate(() => window.scrollY), 'ページは動かない').toBe(y)
+  await expect(page.getByTestId('top-jump-routine')).toHaveAttribute('aria-current', 'true')
+}
+
+test.describe(
+  'S3 切り替えの列で短いリストへ移った後、行を押してもページが動くまでは下線はそのリストで、そのリストを畳む（Chromium に iPhone の UA 440×956。3.5・■34）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+    test('1件だけの Routine List へ移って行のチェックを押した後に払うと、下の大きく開いた Task List でなく Routine List を畳む', async ({
+      page,
+    }) => {
+      await jumpToShortThenCheck(page, 'tap')
+      await edgeFlick(page, 'left')
+      await expectCollapsed(page, 'routine', true)
+      await expectCollapsed(page, 'task', false)
+      await expect(page.getByTestId('view-month')).toBeVisible()
+      expect(await hashOf(page)).toBe(MONTH)
+    })
+  },
+)
+
+test.describe(
+  'S3 切り替えの列で短いリストへ移った後（M の幅の PC 800×1200 のブラウザの戻る。3.5・■34）',
+  { tag: ['@pc'] },
+  () => {
+    test('1件だけの Routine List へ移って行のチェックを押した後の「戻る」は、下の大きく開いた Task List でなく Routine List を畳む（閉じるかは聞かない）', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 800, height: 1200 })
+      await jumpToShortThenCheck(page, 'click')
+      await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+      await goBack(page)
+      await expectCollapsed(page, 'routine', true)
+      await expectCollapsed(page, 'task', false)
+      await expect(closeDialog(page)).toHaveCount(0)
+    })
+  },
+)

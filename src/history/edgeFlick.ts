@@ -22,10 +22,10 @@
 //   ボタンを押さない）。離れた所の click（すぐ次に押した別の所・キーボード）は打ち消さない
 // - 端の指は、なぞって前後の期間へ移る所（src/features/calendar/common/useSwipe.ts）では数えない（同じ edgeOfScreen・同じ端の幅で
 //   決める。1回の払いでモードと期間の両方が替わらない）
-// - 端で追い始めた指を離すまで（edgePressing。取り消された・2本目の指が触れた・止まってから動かした・縦に動かし始めた時もそこまで）
-//   は、トップの画面が表示中（切り替えの列の下線）を決め直さない（src/features/top/TopPage.tsx。docs/SPEC.md の 3.5。iPhone は払う指の
-//   縦の動きの分だけページを送るので、その動きで畳むリストが替わらないように）。終わった時（フリックならそれを渡した後）に
-//   onEdgePressEnd で知らせ、そこで決め直す
+// - 端で追い始めた指を離すまで（edgePressing。取り消された・2本目の指が触れた・止まってから動かした時もそこまで。縦に動かし始めた
+//   指も、後から横へ払ってフリックになることがあるので離すまで）は、トップの画面が表示中（切り替えの列の下線）を決め直さない
+//   （src/features/top/TopPage.tsx。docs/SPEC.md の 3.5。iPhone は払う指の縦の動きの分だけページを送るので、その動きで畳むリストが
+//   替わらないように）。終わった時（フリックならそれを渡した後）に onEdgePressEnd で知らせ、置いている間に見送った決め直しをする
 // - 設定で記録を取る時は、端で押した指（edge-down: 位置・端・見えている所の幅・端の幅・ページの縦の位置。拡大している時は倍率も）・
 //   数えなかった訳（edge-skip: focused・sideways・zoomed・drag）・離した指（edge-up: 動き・長さ・向き・どうしたか・離した時のページの
 //   縦の位置）を控える（src/history/swipeLog.ts。何をしたかは履歴の側の flick）
@@ -105,7 +105,7 @@ type TouchesEvent = Event & { readonly touches?: ArrayLike<TouchPoint>; readonly
 
 const CAPTURE = { capture: true, passive: true } as const
 
-/** 端で追い始めた指を置いている間か（離した・取り消された・2本目の指・長押し・縦に動かし始めた時まで） */
+/** 端で追い始めた指を置いている間か（離した・取り消された・2本目の指・長押しの時まで） */
 let edgePress = false
 /** 端で追っていた指が終わった時に呼ぶ物 */
 const pressEndListeners = new Set<() => void>()
@@ -210,8 +210,9 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
     const t = touches[0]
     // 止まっていた時間が長ければ長押し（moveSwipe が外す。掴んでから動かす指）
     track = moveSwipe(track, t.clientX, t.clientY, now())
-    // 長押しの指・縦に動かし始めた指（ふつうのスクロール）は、置いている間も表示中を決め直す
-    if (!track || track.lead === 'other') endEdgePress()
+    // 長押しの指（掴んでから動かす指）は、置いている間も表示中を決め直す。縦に動かし始めた指は、後から横へ払ってフリックになる
+    // ことがある（全体で 30° の内なら払い）ので、離すまで決め直さない
+    if (!track) endEdgePress()
   }
 
   function end(e: Event) {

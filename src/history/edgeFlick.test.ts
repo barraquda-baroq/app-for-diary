@@ -418,7 +418,7 @@ describe('端に指を置いている間（edgePressing・onEdgePressEnd。ト�
     expect(edgePressing()).toBe(false)
   })
 
-  it('フリックにならずに離した・端末が取った（touchcancel）・2本目の指が触れた・止まってから動かした（長押し）・縦に動かし始めた時も、そこで終わりを知らせる', () => {
+  it('フリックにならずに離した・端末が取った（touchcancel）・2本目の指が触れた・止まってから動かした（長押し）時も、そこで終わりを知らせる。縦に動かし始めた指は、離すまで置いている間のまま', () => {
     const order: string[] = []
     const flick = install()
     watchEnd(order)
@@ -442,17 +442,39 @@ describe('端に指を置いている間（edgePressing・onEdgePressEnd。ト�
     expect(edgePressing()).toBe(false)
     expect(order).toHaveLength(4)
     send(document.body, 'touchend', 40, 300, 0)
-    // 縦に動かし始めた（払い始めの 24px が水平から 30° より縦）: 指を置いたままでも終わる（ふつうのスクロールと同じく決め直す）
+    // 縦に動かし始めた（払い始めの 24px が水平から 30° より縦）: 後から横へ払ってフリックになることもあるので、離すまで置いている間のまま
     send(document.body, 'touchstart', 5, 300, 1)
     clock += 30
     send(document.body, 'touchmove', 10, 330, 1)
-    expect(edgePressing()).toBe(false)
-    expect(order).toHaveLength(5)
+    expect(edgePressing()).toBe(true)
+    expect(order).toHaveLength(4)
     clock += 30
     send(document.body, 'touchmove', 12, 420, 1)
+    expect(edgePressing()).toBe(true)
     send(document.body, 'touchend', 12, 420, 0)
+    expect(edgePressing()).toBe(false)
     expect(order).toHaveLength(5)
     expect(flick).not.toHaveBeenCalled()
+  })
+
+  it('払い始めの 24px が縦に寄っていても、全体が払いならフリックとして渡し、渡す間も置いている間のまま（渡した後に終わりを知らせる）', () => {
+    const order: string[] = []
+    uninstall = installEdgeFlick(window, { flick: (side) => order.push(`flick ${side} ${edgePressing()}`), now })
+    watchEnd(order)
+    send(document.body, 'touchstart', 3, 500, 1)
+    clock += 20
+    send(document.body, 'touchmove', 13, 525, 1)
+    expect(edgePressing()).toBe(true)
+    for (const [x, y] of [
+      [100, 535],
+      [160, 540],
+    ]) {
+      clock += 20
+      send(document.body, 'touchmove', x, y, 1)
+      expect(edgePressing()).toBe(true)
+    }
+    send(document.body, 'touchend', 160, 540, 0)
+    expect(order).toEqual(['flick -1 true', 'end false'])
   })
 
   it('離した出来事が来なかった時は、次に押した初めに終わりを知らせる。外した時も終わる', () => {

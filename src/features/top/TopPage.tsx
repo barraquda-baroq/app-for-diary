@@ -168,10 +168,13 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   const switcher = useRef<HTMLElement>(null)
   const stack = useRef<HTMLDivElement>(null)
   const [current, setCurrent] = useState<PaneKey>('calendar')
-  // 表示中に留めた区切り（切り替えで移った物・打っている間のフリックでやめた時に打っていた所）と留めた訳。次に画面に触れてページが
-  // 動くまでは、見えている高さではなくこれを表示中とする（NS のホームのスマホと同じ）
+  // 表示中に留めた区切り（切り替えで移った物・打っている間のフリックでやめた時に打っていた所）と留めた訳。次に画面に触れるまでは、
+  // ページが動いても（なめらかなスクロール・キーボードの送り）見えている高さではなくこれを表示中とする（NS のホームのスマホと同じ）
   const pinned = useRef<PaneKey | null>(null)
   const pinnedBy = useRef<Exclude<ShownBy, 'view'>>('jump')
+  // 留めた後に画面に触れた時の、留めた区切り・訳と、その時のページの縦の位置。ページが動く（1px 以上）か、見出しの［▾］でリストを
+  // 開け閉めするまでは、区切りの大きさ・画面の大きさが替わっても（行を済みにした・続きを開いた）これを表示中とする
+  const touched = useRef<{ pane: PaneKey; by: Exclude<ShownBy, 'view'>; y: number } | null>(null)
   const timer = useRef(0)
   /** 切り替えの列で飛んだ後、止まるのを待って合わせ直す描画の番号 */
   const settleFrame = useRef(0)
@@ -200,29 +203,48 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   }
 
   // どれを表示中かは、見えている所に見えている高さがいちばん大きい区切りで決める（stackModel.ts の shownPane。スクロールした時・
-  // 区切りの大きさが替わった時（見出しの［▾］で開け閉めした・行が増えた・月の行の数が替わった）・端に置いた指を離した時に決め直す）
+  // 区切りの大きさが替わった時（見出しの［▾］で開け閉めした・行が増えた・月の行の数が替わった）・端に置いた指を離した時に決め直す。
+  // 留めた区切りがある時は、上の pinned・touched のとおりそれを表示中とする）
   useEffect(() => {
     if (fullMim) return
     let raf = 0
+    /** 端に指を置いている間に、決め直しを見送ったか */
+    let missed = false
+    const decideNow = () => {
+      // 画面の端に指を置いている間（iPhone・iPad の端からのフリック）は決め直さない（払う指でページが少し動いても、指を置いた時の
+      // 表示中で畳むか決める。離した後に決め直す）
+      if (edgePressing()) {
+        missed = true
+        return
+      }
+      missed = false
+      const band = viewBand()
+      const boxes = paneBoxes()
+      if (touched.current && Math.abs(window.scrollY - touched.current.y) >= 1) touched.current = null
+      const held = pinned.current ? { pane: pinned.current, by: pinnedBy.current } : touched.current
+      const k = held?.pane ?? shownPane(band, boxes)
+      setCurrent(k)
+      note(held?.by ?? 'view', k, band, boxes)
+    }
     const decide = () => {
       cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        // 画面の端に指を置いている間（iPhone・iPad の端からのフリック）は決め直さない（払う指でページが少し動いても、指を置いた時の
-        // 表示中で畳むか決める。離した後に決め直す）
-        if (edgePressing()) return
-        const band = viewBand()
-        const boxes = paneBoxes()
-        const k = pinned.current ?? shownPane(band, boxes)
-        setCurrent(k)
-        note(pinned.current ? pinnedBy.current : 'view', k, band, boxes)
-      })
+      raf = requestAnimationFrame(decideNow)
     }
     update.current = decide
+    // 画面に触れた（指・マウス・ホイール・キー）: 留めた物は、ページが動くまでの留めにする
     const release = () => {
+      if (!pinned.current) return
+      touched.current = { pane: pinned.current, by: pinnedBy.current, y: window.scrollY }
       pinned.current = null
     }
     decide()
-    const offPress = onEdgePressEnd(decide)
+    // 端に置いた指が終わった時は、置いている間に見送った時だけ、すぐ（次の描画を待たずに）決め直す（離した出来事が来ないまま次の指が
+    // 置かれた時も、その指の前に。ページが動かなかった指・払いにならなかった指では決め直さないので、留めた物もそのまま）
+    const offPress = onEdgePressEnd(() => {
+      if (!missed) return
+      cancelAnimationFrame(raf)
+      decideNow()
+    })
     const sizes = typeof ResizeObserver === 'undefined' || !stack.current ? null : new ResizeObserver(decide)
     if (stack.current) sizes?.observe(stack.current)
     window.addEventListener('scroll', decide, { passive: true })
@@ -255,6 +277,16 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
     [],
   )
 
+  // 見出しの［▾］でリストを開け閉めした時は、触れた後の留めを外す（大きさが替わったので見えている高さで決め直す。切り替えの列で
+  // 畳んでいるリストへ移って開く時は、触れる前の留めなので外さない）
+  useEffect(
+    () =>
+      useStackedLists.subscribe((s, prev) => {
+        if (LIST_ORDER.some((k) => s.collapsed[k] !== prev.collapsed[k])) touched.current = null
+      }),
+    [],
+  )
+
   // 表示中と積んだ所の形を出す（■34 の「開いているリスト」。L・ほかの画面へ移ると、表示中はカレンダー・形は無しに戻す）
   useEffect(() => {
     useStackedLists.getState().setShown(fullMim ? 'calendar' : current)
@@ -284,6 +316,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
         if (!box || seenHeight(band, box) <= 0) return
         pinned.current = k
         pinnedBy.current = 'typed'
+        touched.current = null
         window.clearTimeout(timer.current)
         cancelAnimationFrame(settleFrame.current)
         setCurrent(k)
@@ -310,6 +343,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
         // ページの終わりが近い時は、畳んで縮む分だけいちばん下の空きを先に足す（ブラウザに位置を上へ止め直させない）
         keepScrollOnFold(spacer.current, pane, top ?? window.scrollY)
         pinned.current = null
+        touched.current = null
         window.clearTimeout(timer.current)
         cancelAnimationFrame(settleFrame.current)
         lists.setCollapsed(k, true)
@@ -323,6 +357,7 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   const jumpTo = (k: PaneKey) => {
     pinned.current = k
     pinnedBy.current = 'jump'
+    touched.current = null
     setCurrent(k)
     // 畳んでいるリストを押した時は、そのリストを開いてから先頭へスクロールする（docs/SPEC.md の 3.5。→22 の I8）
     const lists = useStackedLists.getState()
