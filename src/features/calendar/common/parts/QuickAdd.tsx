@@ -75,7 +75,13 @@
 // - ツールバーの元に戻す・やり直す（7.13）を押しても、開いている入力欄は閉じない（外を押したとは扱わない。フォーカスも入力欄に
 //   残る。押した時に字を足してから戻すと、戻るのが今足した物になるため）。戻した・やり直したお知らせの［OK］（3.9・■26）も同じ
 //   （閉じず、字も足さない。［OK］を押すのはお知らせを読み終えた時で、打っている字を決めた時ではないため）。どちらも KEEP_QUICK_ADD の
-//   印の付いた物の上で押した時（src/ui/keepQuickAdd.ts）
+//   印の付いた物の上で押した時（src/ui/keepQuickAdd.ts）。元に戻す・やり直すでほかの週・日・モードへ移る時（今までどおり、足さずに
+//   閉じて書きかけに残る）、iPhone・iPad で入力欄がまだ変換の途中なら、先に入力欄から外し、変換が終わってから移る（ボタンは入力欄から
+//   外さないので、移ると変換の途中の入力欄が消え、その後はどの欄に打っても字が入らなくなった。moveAfterQuickAddComposition。
+//   src/features/calendar/common/undoFeedback.ts が呼ぶ。待っている間に WebKit が戻したフォーカスはまたすぐ外す）
+// - iPhone・iPad でほかの欄（リストの入力欄など）から変換の途中に＋を押して開いた時は、WebKit がその欄へ変換を決めるために
+//   フォーカスを戻しても閉じない（その欄が、変換が終わってからここへフォーカスを戻す。src/ui/compositionEnd.ts の
+//   closeUnlessRefocused。前はキーボードでほかの物へ移した時と同じに閉じ、フォーカスとキーボードが前の欄に残った）
 // - 開いた時・足した後に入力欄を見える所へ出す時は、画面の下のお知らせ（［OK］まで出す物など。3.9）と横に重なれば、その上まで
 //   出す（revealQuickAddInput。4.9）
 import {
@@ -100,7 +106,7 @@ import { swipeLog } from '../../../../history/swipeLog'
 import { edgeOfScreen } from '../../../../history/edgeFlick'
 import { attempt } from '../../../../store/uiStore'
 import { itemChange, notifyUndoable, recordStep } from '../../../../store/undoStore'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../../ui/compositionEnd'
+import { afterCompositionEnd, closeUnlessRefocused, isComposingIn, refocusedToConfirm } from '../../../../ui/compositionEnd'
 import { currentPopSource } from '../../../../ui/device'
 import { CheckIcon } from '../../../../ui/icons'
 import { KEEP_QUICK_ADD } from '../../../../ui/keepQuickAdd'
@@ -168,6 +174,20 @@ export function quickAddOpen(): boolean {
 
 /** 開いているすばやく足すの入力欄（の ref） */
 const openInputs = new Set<{ readonly current: HTMLInputElement | null }>()
+
+/** 開いているすばやく足すの、変換が終わってから画面を移す物（待つ時 true） */
+const moveListeners = new Set<(run: () => void) => boolean>()
+
+/**
+ * 元に戻す・やり直すでほかの週・日・モードへ移る前（iPhone・iPad。src/features/calendar/common/undoFeedback.ts が呼ぶ。12.1）: 開いている
+ * すばやく足すの入力欄がまだ変換の途中なら、入力欄から外し（キーボードを閉じる。外れても足さず閉じない）、変換が終わってから run を
+ * 1回だけ呼ぶ（true。その間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外す。移ると今までどおり、足さずに閉じて書きかけに
+ * 残る）。変換の途中でなければ false（呼んだ側がすぐ移る）
+ */
+export function moveAfterQuickAddComposition(run: () => void): boolean {
+  for (const fn of moveListeners) if (fn(run)) return true
+  return false
+}
 
 /**
  * 開いているすばやく足すの入力欄（フォーカスのある物を先に。無ければ null）。src/features/top/typingCancel.ts が、端からのフリックで
@@ -300,9 +320,10 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
   const discarded = useRef(false)
   /**
    * 閉じると決めた後、変換が終わってから閉じるのを待っている間（端からのフリックでやめた・iPhone・iPad で変換の途中に外を押した。
-   * reason は閉じ方、stop で待つのをやめる）
+   * reason は閉じ方、stop で待つのをやめる）。move は、元に戻す・やり直すで画面が移るのを変換の終わりまで待っている間（閉じるのは
+   * 移った画面。足さない）
    */
-  const closeWait = useRef<{ reason: QuickAddCloseReason; stop: () => void } | null>(null)
+  const closeWait = useRef<{ reason: QuickAddCloseReason | 'move'; stop: () => void } | null>(null)
   /** iPhone・iPad で変換の途中に外を押した時に、押した時に入力欄から外した（押した指でなぞった時は、入力欄へ戻す） */
   const blurredForPress = useRef(false)
   /**
@@ -728,10 +749,32 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       return true
     }
     flickListeners.add(onFlick)
+    // 元に戻す・やり直すで画面が移る前に、まだ変換の途中: 入力欄から外し（足さず閉じない）、変換が終わってから移る（移った画面で、
+    // 今までどおり足さずに閉じて書きかけに残る。待っている間に端から払った時は、払った時と同じく書きかけも捨てる）
+    const onMove = (run: () => void): boolean => {
+      const el = input.current
+      if (!el || closeWait.current || !isComposingIn(el)) return false
+      closing.current = true
+      window.clearTimeout(settleTimer.current)
+      if (document.activeElement === el) el.blur()
+      if (!isComposingIn(el)) return false
+      const wait = {
+        reason: 'move' as QuickAddCloseReason | 'move',
+        stop: afterCompositionEnd(el, () => {
+          closeWait.current = null
+          if (wait.reason === 'flick') writeLocal(latest.current.key, null)
+          run()
+        }),
+      }
+      closeWait.current = wait
+      return true
+    }
+    moveListeners.add(onMove)
     openInputs.add(input)
     return () => {
       dragListeners.delete(onDrag)
       flickListeners.delete(onFlick)
+      moveListeners.delete(onMove)
       openInputs.delete(input)
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('pointerup', onUp, true)
@@ -755,7 +798,7 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
         w.stop()
         closeWait.current = null
         if (w.reason === 'flick') writeLocal(latest.current.key, null)
-        else if (!dragged.current) addOnClose()
+        else if (w.reason !== 'move' && !dragged.current) addOnClose()
       }
       // ［足す］で押し終えた後、変換の終わりを待っている間に画面が外した: 押した分は足す
       flushCommit()
@@ -871,8 +914,11 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
     if (next instanceof Node && box.current?.contains(next)) return
     // 変換中の［足す］で変換を決めるために外した（押し終えた時に戻す）。押し終えて戻した後に外れた時は、ふつうに決める
     if (closing.current || (commit.current && !commit.current.add)) return
-    // キーボード（Tab など）でほかの物へ移した: 足さずに閉じる（書きかけは残る。押している間の移りは、押し終わってから閉じる）
+    // キーボード（Tab など）でほかの物へ移した: 足さずに閉じる（書きかけは残る。押している間の移りは、押し終わってから閉じる）。
+    // iPhone・iPad で、変換の途中に離れたほかの欄へ WebKit が変換を決めるためにフォーカスを戻した時は、閉じずに待つ（その欄が変換の
+    // 終わった後にここへ戻す。戻らなければ、その時に閉じる）
     if (next instanceof Node) {
+      if (currentPopSource() === 'edge-flick' && closeUnlessRefocused(next, input.current, () => close('focus'))) return
       close('focus')
       return
     }

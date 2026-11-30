@@ -1,5 +1,8 @@
 // 入力中はローカルに保持し、少し間を置いて（またはフォーカスを外した時に）保存する入力欄。
 // メモのような長文でも、1文字ごとに全体を再描画・保存しないようにするための部品（NS の src/ui/DraftField.tsx のまま）。
+// iPhone・iPad で日本語の変換の途中（下線の付いたまま）に欄から離れた時は、変換が終わるまで WebKit が変換を決めるために欄へ戻した
+// フォーカスをまた外す（キーボードを開き直さない。押したほかの欄があれば、変換が終わってからそこへ戻す。src/ui/compositionEnd.ts の
+// holdFocusUntilCompositionEnd。DS で足した）
 import {
   forwardRef,
   useCallback,
@@ -11,6 +14,8 @@ import {
   type TextareaHTMLAttributes,
 } from 'react'
 import { markDraftClean, markDraftDirty } from '../store/draftRegistry'
+import { holdFocusUntilCompositionEnd, isComposingIn } from './compositionEnd'
+import { currentPopSource } from './device'
 
 const DEFAULT_DELAY = 500
 /**
@@ -81,6 +86,11 @@ export function useDraft(value: string, onCommit: (v: string) => void, delay = D
   return { draft, change, flush }
 }
 
+/** 変換の途中に欄から離れた時（iPhone・iPad。onBlur の中で）: 変換が終わるまで WebKit が戻したフォーカスをまた外す */
+function holdIfComposing(el: HTMLElement | null): void {
+  if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') holdFocusUntilCompositionEnd(el)
+}
+
 export interface DraftHandle {
   flush: () => void
   focus: () => void
@@ -113,6 +123,7 @@ export const DraftTextarea = forwardRef<DraftHandle, DraftTextareaProps>(functio
       onChange={(e) => change(e.target.value)}
       onBlur={(e) => {
         flush()
+        holdIfComposing(el.current)
         onBlur?.(e)
       }}
     />
@@ -140,6 +151,7 @@ export const DraftInput = forwardRef<DraftHandle, DraftInputProps>(function Draf
       onChange={(e) => change(e.target.value)}
       onBlur={(e) => {
         flush()
+        holdIfComposing(el.current)
         onBlur?.(e)
       }}
       onKeyDown={(e) => {

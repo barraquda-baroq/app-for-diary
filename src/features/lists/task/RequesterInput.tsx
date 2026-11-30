@@ -10,14 +10,16 @@
 //   変換の途中にやめる時は、先に欄から外し、変換が終わってから閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に欄を
 //   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。iPhone・iPad で変換の途中に外を押して離れた時・
 //   候補を選んだ時も、欄は変換が終わるまで残し、終わってから決める（離れた時は見えている字・選んだ時はその名前。待っている間に WebKit が
-//   変換を決めるために戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて打てる。Android・PC は今までどおりすぐ）
+//   変換を決めるために戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて打てる。Android・PC は今までどおりすぐ）。
+//   ほかの欄（Task List の入力欄）から変換の途中に［依頼者］を押して出した時は、WebKit がその欄へ変換を決めるためにフォーカスを戻しても
+//   決めずに閉じない（その欄が、変換が終わってからここへフォーカスを戻す。src/ui/compositionEnd.ts の closeUnlessRefocused）
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
 import { requesterCandidates } from '../../../domain/requesters'
 import { LIMITS } from '../../../domain/types'
 import { useData } from '../../../store/appStore'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, closeUnlessRefocused, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { currentPopSource } from '../../../ui/device'
 import { optionId, OptionList } from '../../item/fields/OptionList'
 import { registerFieldCancel } from '../common/fieldCancel'
@@ -159,9 +161,18 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
           setActive(-1)
         }}
         onClick={() => setOpen(true)}
-        onBlur={() => {
+        onBlur={(e) => {
           if (picking.current) return
           const el = ref.current
+          // iPhone・iPad: 変換の途中に離れたほかの欄へ、WebKit が変換を決めるためにフォーカスを戻した（人が押したのではない）: 決めずに
+          // 待つ（その欄が変換の終わった後にここへ戻す。戻らなければ、その時に見えている字で決める）
+          if (
+            !finished.current &&
+            !closing.current &&
+            currentPopSource() === 'edge-flick' &&
+            closeUnlessRefocused(e.relatedTarget, el, () => commit(ref.current?.value ?? text, 'blur'))
+          )
+            return
           // iPhone・iPad で変換の途中に離れた（WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから見えている字で決める
           // （Android・PC は今までどおりすぐ）
           if (el && !finished.current && isComposingIn(el) && currentPopSource() === 'edge-flick') {

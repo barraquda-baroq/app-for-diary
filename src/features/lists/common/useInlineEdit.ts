@@ -18,12 +18,14 @@
 //   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。iPhone・iPad で変換の途中に外を押して欄から
 //   離れた時も、欄は変換が終わるまで残し、終わってから見えている字で保存して閉じる（待っている間に WebKit が変換を決めるために戻した
 //   フォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて直す。行のチェックなどでその行が消える時は、行がその後に
-//   消す: src/ui/compositionEnd.ts の afterLeavingComposition）
+//   消す: src/ui/compositionEnd.ts の afterLeavingComposition）。ほかの欄（リストの入力欄など）から変換の途中に行を押して直し始めた
+//   時は、WebKit がその欄へ変換を決めるためにフォーカスを戻しても閉じない（その欄が、変換が終わってからここへフォーカスを戻す。
+//   closeUnlessRefocused。戻らなければ、その時に保存して閉じる）
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, FocusEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, closeUnlessRefocused, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { currentPopSource } from '../../../ui/device'
 import { useMediaQuery } from '../../../ui/hooks'
 import { registerFieldCancel } from './fieldCancel'
@@ -53,7 +55,7 @@ export interface InlineEdit {
     value: string
     onChange: (e: ChangeEvent<Field>) => void
     onKeyDown: (e: KeyboardEvent<Field>) => void
-    onBlur: () => void
+    onBlur: (e: FocusEvent<Field>) => void
     onFocus: () => void
   }
 }
@@ -191,8 +193,17 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
       e.preventDefault()
       finish()
     },
-    onBlur: () => {
+    onBlur: (e) => {
       const el = field.current
+      // iPhone・iPad: 変換の途中に離れたほかの欄へ、WebKit が変換を決めるためにフォーカスを戻した（人が押したのではない）: 閉じずに
+      // 待つ（その欄が変換の終わった後にここへ戻す。戻らなければ、その時に保存して閉じる）
+      if (
+        latest.current.editing &&
+        !closing.current &&
+        currentPopSource() === 'edge-flick' &&
+        closeUnlessRefocused(e.relatedTarget, el, finish)
+      )
+        return
       // iPhone・iPad で変換の途中に欄から離れた（WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから保存して閉じる
       // （Android・PC は今までどおりすぐ。Chromium は離れた時に変換を決める）
       if (el && latest.current.editing && isComposingIn(el) && currentPopSource() === 'edge-flick') {

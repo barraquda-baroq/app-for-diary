@@ -7,8 +7,10 @@
 // 選んだ時に欄を閉じる・字を書き替える所（行の中の直し・Task List の［依頼者］の欄・時刻の欄・依頼者の候補・詳細の画面のメモを文章に
 // 戻す所）、小さな画面（登録・詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］・［詳しく］の［削除］など。
 // deferUntilCompositionEnd）・別の小さな画面に替える所（複製のお知らせの［開く］。replaceAfterCompositionEnd）、行のチェックなどで
-// その行の欄が消える所（afterLeavingComposition）は、先に欄からフォーカスを外し、変換が終わってから欄を空にする・閉じる・書き替える
-// （afterCompositionEnd）。
+// その行の欄が消える所（afterLeavingComposition）、ページを替える所（ヘッダーの設定・［MIM］など。leaveAfterCompositionEnd）は、
+// 先に欄からフォーカスを外し、変換が終わってから欄を空にする・閉じる・書き替える・替える（afterCompositionEnd）。欄が残る物（3つの
+// リストの入力欄・件名・メモ・依頼者など）から変換の途中に離れた時は、WebKit が戻したフォーカスをまた外し、人が押したほかの欄へ
+// 変換が終わってから戻す（holdFocusUntilCompositionEnd。戻されるほかの欄は、その間に閉じない: closeUnlessRefocused）。
 // - 変換中かは、document の捕まえる段で compositionstart・compositionupdate から compositionend までを見る（isComposingIn。変換は
 //   1つずつなので、変換中の欄は1つ。フォーカスが動いても変換中のまま。compositionend は、どこへ来ても変換を終える: WebKit は
 //   フォーカスのある所へ送る。compositionend が来ない欄は、変換中のまま残る: 待つ長さの上限で終わったとみなす）
@@ -21,8 +23,10 @@
 //   その欄を押さず・キーも打たずにフォーカスが来た時は、このフォーカス（refocusedToConfirm）: 変換はこれで終わるとみなし（その後の
 //   0ms に呼ぶ）、受け取った所は人が戻ったとは扱わず、フォーカスをまた外す（キーボードを開き直さない。外すと WebKit は決めた字を
 //   書かず、compositionend も送らない）。人が押したとみるのは mousedown（iPhone・iPad は、指で押して離した時だけ、離した後に送る。
-//   欄へのフォーカスはその中で来る）とキーだけ: 指を置いた時の pointerdown・touchstart は数えない（次の払う指が欄の上から始まっても、
-//   払う指は mousedown を送らず、欄にフォーカスもしない）
+//   欄へのフォーカスはその中で来る）とキーと、ラベル（<label>）の click だけ: 指を置いた時の pointerdown・touchstart は数えない（次の
+//   払う指が欄の上から始まっても、払う指は mousedown を送らず、欄にフォーカスもしない）。ラベルを押すと、ブラウザは mousedown の時に
+//   欄から外し（ラベルはフォーカスを取らない）、その click の後にラベルの欄へフォーカスする（メモの見出しの「メモ」の字。人がその欄へ
+//   戻った）
 
 /** 変換の終わりを待つ長さの上限（ms。来なければ、これで呼ぶ。打ちかけを捨てた後に決まった字を入れない長さと同じ） */
 export const COMPOSITION_END_WAIT_MS = 300
@@ -86,6 +90,16 @@ function watch(): void {
     },
     opts,
   )
+  // ラベルの click（押した後にブラウザがラベルの欄へフォーカスする。mousedown の時はラベルを押した物として、もう数えている）
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!(e.target instanceof HTMLLabelElement)) return
+      inputs++
+      lastInput = { key: false, target: e.target }
+    },
+    opts,
+  )
   document.addEventListener(
     'keydown',
     (e) => {
@@ -139,6 +153,80 @@ export function isComposingIn(el: Element | null | undefined): boolean {
  */
 export function refocusedToConfirm(el: Element | null | undefined): boolean {
   return !!el && confirmFocus === el && document.activeElement === el
+}
+
+/**
+ * フォーカスが next（外れる欄の blur の relatedTarget）へ移るのが、変換の終わりを待っている欄へ WebKit が変換を決めるために戻す
+ * フォーカスか（待ち始めた後に、人がその欄を押さず・キーも打っていない。focus の前の blur の中で見る）
+ */
+function refocusingToConfirm(next: EventTarget | null): next is Element {
+  const set = next ? waits.get(next) : undefined
+  if (!(next instanceof Element) || !set || set.size === 0 || composing !== next) return false
+  return !byUser(next, Math.min(...[...set].map((w) => w.since)))
+}
+
+/**
+ * 欄 el から外れる時（el の onBlur の中で呼ぶ。iPhone・iPad）: 行き先 next が、変換の途中に離れた欄へ WebKit が変換を決めるために
+ * 戻すフォーカスなら（人が押したのではない）、el を閉じずに待ち、変換が終わった後に el へフォーカスが戻っていなければ（前の欄が
+ * 戻さなかった）、その時に close を呼ぶ（true。呼んだ側はここでは閉じない。前の欄が holdFocusUntilCompositionEnd で待っていれば、
+ * 変換が終わってから el へ戻す）。違えば false（呼んだ側が今までどおりすぐ閉じる）
+ */
+export function closeUnlessRefocused(next: EventTarget | null, el: Element | null | undefined, close: () => void): boolean {
+  if (!el || !refocusingToConfirm(next)) return false
+  afterCompositionEnd(next, () => {
+    if (el.isConnected && document.activeElement !== el) close()
+  })
+  return true
+}
+
+/**
+ * 変換の途中に欄 el から離れた時（el の onBlur の中で呼ぶ。iPhone・iPad。el は残り、ページは el の字を書き替えない物: 3つのリストの
+ * 入力欄・件名・メモ・依頼者など）: 変換が終わるまで、WebKit が変換を決めるために el へ戻したフォーカスはまたすぐ外し（キーボードを
+ * 開き直さない。人が押したほかの欄で打つ字が el へ入らない）、そのフォーカスで外れた所（人が押したほかの欄・画面がフォーカスを移した
+ * 見出しなど）があれば、変換が終わってから、離れた後に人がほかの物を押していない時だけそこへ戻す（押すと一覧を開く欄は開き直す。
+ * 時刻の欄と同じ）。待っている間に人が el を押して戻った時は、待つのをやめる（続けて打てる）。end は変換が終わったとみなした時に呼ぶ
+ * （WebKit が戻したフォーカスを外すと compositionend は来ないので、欄の「変換の途中」はここで終える）。el が変換中でなければ何も
+ * しない。返す関数で待つのをやめる（end も呼ばない）
+ */
+export function holdFocusUntilCompositionEnd(el: HTMLElement, end?: () => void): () => void {
+  if (!isComposingIn(el)) return () => {}
+  const since = inputs
+  let back: HTMLElement | null = null
+  const onFocus = (e: FocusEvent) => {
+    if (refocusedToConfirm(el)) {
+      const from = e.relatedTarget
+      el.blur()
+      if (from instanceof HTMLElement && from !== el) back = from
+      return
+    }
+    // 人が欄を押して戻った
+    stop()
+  }
+  el.addEventListener('focus', onFocus)
+  const stopWait = afterCompositionEnd(el, () => {
+    el.removeEventListener('focus', onFocus)
+    end?.()
+    const to = back
+    back = null
+    const now = document.activeElement
+    if (
+      !to ||
+      !el.isConnected ||
+      !to.isConnected ||
+      (to as HTMLInputElement).disabled ||
+      (now !== null && now !== document.body) ||
+      !noOtherPressSince(to, since)
+    )
+      return
+    to.focus({ preventScroll: true })
+    // 押すと一覧を開く欄（時刻・依頼者）は、外れた時に閉じた一覧を開き直す
+    if (to.getAttribute('role') === 'combobox') to.click()
+  })
+  function stop() {
+    el.removeEventListener('focus', onFocus)
+    stopWait()
+  }
+  return stop
 }
 
 /**
@@ -258,5 +346,18 @@ export function afterLeavingComposition(within: Element | null | undefined, run:
   const el = leaveComposing((e) => !!within && within.contains(e))
   if (!el) return false
   afterCompositionEnd(el, run)
+  return true
+}
+
+/**
+ * ページを替える前（ヘッダーの設定の歯車・同期の表示・［MIM］など。トップの画面の欄が消える。iPhone・iPad）: ページのどこかの欄が
+ * まだ変換中なら（押した時に欄から外れても、WebKit はまだ決めていない）、先に欄から外し、変換が終わってから run を1回だけ呼ぶ
+ * （true。その間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す）。変換中の欄が無い・外した時に変換が終わった
+ * （Chromium）時は何もしない（false。呼んだ側がすぐ run する）
+ */
+export function leaveAfterCompositionEnd(run: () => void): boolean {
+  const el = leaveComposing(() => true)
+  if (!el) return false
+  afterBlurred(el, run)
   return true
 }

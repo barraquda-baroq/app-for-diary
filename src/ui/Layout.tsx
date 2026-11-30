@@ -2,7 +2,10 @@
 // ヘッダー（docs/SPEC.md の 3.3）: 左に DS のアイコンと名前、右に 同期の表示 → 設定の歯車 → いちばん右に［MIM］。
 // NS のパンくず・端末への保存の状態・別のタブの変更の帯・iPhone / Android のアプリの帯は持ち込まない（保存の帯などは段階1で足す）。
 // 段階2で、左のアイコンと名前の行き先（前回のモードの今日を含む期間）・カレンダーの ‹ › 今日 でスクロールを戻さないこと・
-// iPhone のキーボードの高さ（--kb）を足した。お知らせのボタンは、指で押した時は指を離した時に効く（src/ui/fingerTap.ts）
+// iPhone のキーボードの高さ（--kb）を足した。お知らせのボタンは、指で押した時は指を離した時に効く（src/ui/fingerTap.ts）。
+// iPhone・iPad で、ページの欄が日本語の変換の途中（下線の付いたまま）にヘッダーの物（設定の歯車・同期の表示・［MIM］・左のアイコンと
+// 名前）を押した時は、変換が終わってから効かせる（設定・MIM はトップの画面の欄を消す。WebKit が変換を決める前に消すと、その後は
+// どの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts の leaveAfterCompositionEnd）
 import {
   useCallback,
   useEffect,
@@ -29,6 +32,8 @@ import {
   useToasts,
   type Toast,
 } from '../store/uiStore'
+import { leaveAfterCompositionEnd } from './compositionEnd'
+import { currentPopSource } from './device'
 import { DialogHost, cancelAllDialogs } from './dialogs'
 import { useFingerTap } from './fingerTap'
 import { GearIcon, KeyIcon, XIcon } from './icons'
@@ -113,10 +118,24 @@ export function brandReplaces(pathname: string): boolean {
  * 左のアイコンと名前を押すと、前回のモードの今日を含む期間へ（FRAME-029）。行き先はトップ（#/）で、トップを開くと前回のモードの
  * 今日を含む期間へ置き換わる（FRAME-001）。見ている日も今日にする。幅 380px 未満では名前を出さない
  */
+/**
+ * ヘッダーの物を押した時（click の捕まえる段）: iPhone・iPad でページの欄がまだ変換の途中なら、押した物を効かせずに欄から外し、変換が
+ * 終わってからもう一度押す（設定・MIM へ移ると、トップの画面の欄が消える。変換の途中の欄を消すと、その後はどの欄に打っても字が入らなく
+ * なる）。Android・PC は今までどおりすぐ
+ */
+function holdWhileComposing(e: ReactMouseEvent<HTMLElement>): void {
+  if (currentPopSource() !== 'edge-flick') return
+  const target = (e.target as Element).closest('a, button')
+  if (!(target instanceof HTMLElement)) return
+  if (!leaveAfterCompositionEnd(() => target.isConnected && target.click())) return
+  e.preventDefault()
+  e.stopPropagation()
+}
+
 export function AppHeader({ actions }: { actions?: ReactNode }) {
   const { pathname } = useLocation()
   return (
-    <header className="app-header" data-testid="app-header">
+    <header className="app-header" data-testid="app-header" onClickCapture={holdWhileComposing}>
       <Link
         to={paths.top()}
         replace={brandReplaces(pathname)}

@@ -5,14 +5,16 @@
 // - 詳細の画面（autosave）: 0.6秒止まった時・離れた時・候補を選んだ時に onChange（保存。fields/useAutosave.ts）
 // 日本語の変換の途中（下線の付いたかなのまま）に候補を選んだ時は、先に欄から外し、変換が終わってからその名前にする（iPhone・iPad の
 // WebKit は外した後に変換を決める。その前に欄の字を書き替えると、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。
-// 待っている間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す）
+// 待っている間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す）。変換の途中に欄から離れた時（件名などほかの欄を押した）
+// も、字はそのまま、変換が終わるまで WebKit が戻したフォーカスをまた外し、押したほかの欄へ変換が終わってから戻す（前は戻った
+// フォーカスを受け取ったので、ほかの欄に打つつもりの字が依頼者に入った。holdFocusUntilCompositionEnd）。Android・PC は今までどおり
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
 import { requesterCandidates } from '../../../domain/requesters'
 import { LIMITS } from '../../../domain/types'
 import { useData } from '../../../store/appStore'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, holdFocusUntilCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { currentPopSource } from '../../../ui/device'
 import { testIds } from '../../calendar/common/testIds'
 import { optionId, OptionList } from './OptionList'
@@ -60,10 +62,14 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
   }
   /** 変換の途中に候補を選んで、変換が終わるのを待っている間（待つのをやめる関数。続く blur では保存しない） */
   const picking = useRef<(() => void) | null>(null)
+  /** 変換の途中に離れた後、変換が終わるのを待っている間（待つのをやめる関数。holdFocusUntilCompositionEnd） */
+  const leaving = useRef<(() => void) | null>(null)
   useEffect(
     () => () => {
       picking.current?.()
       picking.current = null
+      leaving.current?.()
+      leaving.current = null
     },
     [],
   )
@@ -143,7 +149,14 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
         }}
         onBlur={() => {
           close()
-          if (autosave && !picking.current) auto.commit()
+          if (picking.current) return
+          if (autosave) auto.commit()
+          // iPhone・iPad で変換の途中に離れた: 変換が終わるまで WebKit が戻したフォーカスをまた外し、押したほかの欄へ戻す（変換が
+          // 終わったら、自動の保存も変換の途中でなくする）
+          const el = ref.current
+          if (!el || !isComposingIn(el) || currentPopSource() !== 'edge-flick') return
+          leaving.current?.()
+          leaving.current = holdFocusUntilCompositionEnd(el, autosave ? auto.composition.onCompositionEnd : undefined)
         }}
         onKeyDown={onKeyDown}
         {...(autosave ? auto.composition : {})}

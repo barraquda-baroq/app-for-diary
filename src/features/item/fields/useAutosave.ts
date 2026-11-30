@@ -6,9 +6,15 @@
 //   値が戻ってきても、打っている途中の最後の空白を消さない）・保存しない
 // - 日本語の変換の途中では保存しない（変換を決めてから 0.6秒）
 // - 件名は空にできない: 空のまま止まっても保存せず、離れた時に元の件名に戻す（revertBlank。12.3・ITEMS-004・D48）
+// - iPhone・iPad で、欄がまだ日本語の変換の途中（下線の付いたまま。裏に回る時・離れた時に下書きを保存した後）に外で値が変わった
+//   （ほかの端末・Claude が直した）時は、変換が終わるまで欄の字を書き替えない（WebKit の変換の印が消えた字を指したまま残り、その後は
+//   どの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）。変換が終わった時に、欄の字が待ち始めた時のまま（WebKit が同じ字を
+//   決め直しただけ）なら外の値に合わせ、決め直した字は保存しない（変換を決めてから裏に回った時と同じ）。人がその後に打ち足していれば、
+//   打った字を残す（保存する）
 // 別の記録を出す時は、包む部品に key（記録の id）を付けて作り直す
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
+import { currentPopSource } from '../../../ui/device'
 
 /** 打つのが止まってから保存するまで（12.3） */
 export const AUTOSAVE_MS = 600
@@ -46,7 +52,19 @@ export interface Autosave {
 export function useAutosave(value: string, save: (v: string) => void, opts: AutosaveOptions = {}): Autosave {
   const { delay = AUTOSAVE_MS, same = Object.is, revertBlank = false } = opts
   const [draft, setDraft] = useState(value)
-  const st = useRef({ draft: value, value, save, same, revertBlank, delay, dirty: false, since: 0, composing: false })
+  const st = useRef({
+    draft: value,
+    value,
+    save,
+    same,
+    revertBlank,
+    delay,
+    dirty: false,
+    since: 0,
+    composing: false,
+    /** 変換の途中に外で値が変わって、合わせるのを待っている時の、待ち始めた時の下書き（待っていなければ null） */
+    held: null as string | null,
+  })
   Object.assign(st.current, { value, save, same, revertBlank, delay })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const registryKey = useRef(Symbol('autosave'))
@@ -104,20 +122,48 @@ export function useAutosave(value: string, save: (v: string) => void, opts: Auto
     }
   }, [flush])
 
+  /**
+   * 変換の途中に外で値が変わって待っていた分を、変換が終わった後に合わせる（欄の字が待ち始めた時のまま（held）なら外の値にし、
+   * WebKit が決め直した字は保存しない。人が打ち足していれば、打った字のまま）
+   */
+  const adoptHeld = useCallback((held: string) => {
+    const s = st.current
+    if (s.composing || s.draft !== held) return
+    stop()
+    if (s.dirty) {
+      s.dirty = false
+      markDraftClean(registryKey.current)
+    }
+    if (!s.same(s.draft, s.value)) {
+      s.draft = s.value
+      setDraft(s.value)
+    }
+  }, [])
+
   const composition = useRef({
     onCompositionStart: () => {
       st.current.composing = true
     },
     onCompositionEnd: () => {
-      st.current.composing = false
-      if (st.current.dirty) schedule()
+      const s = st.current
+      s.composing = false
+      const held = s.held
+      s.held = null
+      // WebKit は決めた字を compositionend の前後に書く: 書いた後に合わせる
+      if (held !== null) setTimeout(() => adoptHeld(held), 0)
+      if (s.dirty) schedule()
     },
   })
 
-  // 外で値が変わった（ほかの端末・Claude が直した）時は、未保存の下書きが無く、下書きと違えば合わせる
+  // 外で値が変わった（ほかの端末・Claude が直した）時は、未保存の下書きが無く、下書きと違えば合わせる。iPhone・iPad で欄がまだ変換の
+  // 途中なら、変換が終わるまで待つ
   useEffect(() => {
     const s = st.current
     if (!s.dirty && !s.same(s.draft, value)) {
+      if (s.composing && currentPopSource() === 'edge-flick') {
+        s.held ??= s.draft
+        return
+      }
       s.draft = value
       setDraft(value)
     }

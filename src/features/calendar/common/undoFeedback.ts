@@ -24,7 +24,9 @@
 // - 同じモードで当てた後に予定が無い・カレンダーに出ない時は、移らず文だけ。今の期間の中なのに目立たせる所が出ていない時も文だけ
 //   （デイリーの「+n」の中に隠れた予定は「+n」の札を目立たせる。Timeline.tsx）
 // - 移る時に、開いているすばやく足すは閉じる（週・日が替わると画面が閉じる。打っている字は足さず、書きかけに残る。12.1。■26 の
-//   答えの読み）。移らない時は開いたまま（フォーカスもそのまま）。当てた所が見えている時（と目立たせる所の無い時）は、入力欄が
+//   答えの読み）。iPhone・iPad でその入力欄がまだ変換の途中なら、先に入力欄から外し、変換が終わってから移る（ボタンは入力欄から
+//   外さないので、すぐ移ると変換の途中の入力欄が消え、その後はどの欄に打っても字が入らなくなった。QuickAdd.tsx の
+//   moveAfterQuickAddComposition）。移らない時は開いたまま（フォーカスもそのまま）。当てた所が見えている時（と目立たせる所の無い時）は、入力欄が
 //   お知らせと重なれば、その上まで送る（開いた時と同じく、ページも動かしてよい。4.9）。その時、当てた所は送らずに目立たせる（入力欄と
 //   一緒に動く。打っている欄を先にするので、当てた所がお知らせに重なったまま・上の端の外へ出ることがある）。当てた所が週・区切りの
 //   中のスクロールの外の時は、そこを見える所まで送るのを先にし、入力欄は送らない（入力欄は見えなくなることがある。続けて打つと、
@@ -37,9 +39,10 @@ import { todayStr } from '../../../domain/dates'
 import { undoFocus, type UndoDirection, type UndoFocus, type UndoStep } from '../../../domain/undo'
 import { useCalendarUi, usePrefs } from '../../../store/uiStore'
 import { useUndo, type UndoApplied } from '../../../store/undoStore'
+import { currentPopSource } from '../../../ui/device'
 import { isShownWithin, toastInset } from '../../../ui/scrollWithin'
 import { parseCalendarPath, periodRange, type Period } from './calendarRoute'
-import { flashKey, flashTargetsOf, revealQuickAddInput } from './parts'
+import { flashKey, flashTargetsOf, moveAfterQuickAddComposition, revealQuickAddInput } from './parts'
 import { useCurrentLocation } from './sheets'
 import type { CalendarMode } from './types'
 import { useCalendarNav } from './useCalendarRoute'
@@ -159,7 +162,11 @@ export function useUndoFeedback(mode: CalendarMode, viewed: string, active: bool
       if (cannotMove()) return
       // 目立たせる所の無い時（モードを替えて戻るだけ）も、移る先を描き終えるまでは、次に当たった分をここで決めない
       pending.current = { applied: a, dest: { mode: plan.goTo.mode, ...periodRange(plan.goTo.mode, plan.goTo.date) } }
-      now.current.nav.goTo(plan.goTo.date, plan.goTo.mode)
+      const { date, mode: to } = plan.goTo
+      const go = () => now.current.nav.goTo(date, to)
+      // iPhone・iPad で、開いているすばやく足すがまだ変換の途中: 変換が終わってから移る
+      if (currentPopSource() === 'edge-flick' && moveAfterQuickAddComposition(go)) return
+      go()
       return
     }
     // 開いているすばやく足すの入力欄をお知らせの上へ送った時は、当てた所は送らずに目立たせる（当てた所は見えていて、入力欄と一緒に

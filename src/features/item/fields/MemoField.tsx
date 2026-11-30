@@ -12,9 +12,20 @@
 //   など）は、入力欄のまま変換が終わるのを待ってから文章に戻す（WebKit は離れた後に変換を決める。その前に入力欄を文章に替えると、変換の
 //   印が消えた字を指したまま残り、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）。保存は今までどおり離れた時に
 //   見えていた字で。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し（キーボードを開き直さない）、人がメモを
-//   押して戻った時は文章に戻さずに続けて打てる。Android・PC は今までどおり（Chromium は離れた時に変換を決める）
+//   押して戻った時（見出しの「メモ」の字を押した時も）は文章に戻さずに続けて打てる。待ち終えた時は、自動の保存も変換の途中でなくする
+//   （WebKit が戻したフォーカスを外すと compositionend は来ないので。前は、その後に変換を使わずに直した字を止まっても保存しなかった）。
+//   ほかの欄（件名など）から変換の途中にメモを押した時は、WebKit がその欄へ変換を決めるためにフォーカスを戻しても文章に戻さない（その
+//   欄が、変換が終わってからここへフォーカスを戻す。src/ui/compositionEnd.ts の closeUnlessRefocused）。登録の画面（いつも入力欄）で
+//   変換の途中に離れた時は、変換が終わるまで WebKit が戻したフォーカスをまた外し、押したほかの欄へ戻す（holdFocusUntilCompositionEnd）。
+//   Android・PC は今までどおり（Chromium は離れた時に変換を決める）
 import { useEffect, useRef, useState } from 'react'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import {
+  afterCompositionEnd,
+  closeUnlessRefocused,
+  holdFocusUntilCompositionEnd,
+  isComposingIn,
+  refocusedToConfirm,
+} from '../../../ui/compositionEnd'
 import { currentPopSource } from '../../../ui/device'
 import { EditIcon } from '../../../ui/icons'
 import { CLICK_WAIT_MS } from '../../calendar/common/parts/QuickAdd'
@@ -49,10 +60,14 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
   const leaveAfterPress = useRef(false)
   /** 変換の途中に離れた後、変換が終わってから文章に戻すのを待っている間（待つのをやめる関数） */
   const closing = useRef<(() => void) | null>(null)
+  /** 登録の画面: 変換の途中に離れた後、変換が終わるのを待っている間（待つのをやめる関数。holdFocusUntilCompositionEnd） */
+  const leaving = useRef<(() => void) | null>(null)
   useEffect(
     () => () => {
       closing.current?.()
       closing.current = null
+      leaving.current?.()
+      leaving.current = null
     },
     [],
   )
@@ -186,7 +201,7 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
           }
           onBlur={
             autosave
-              ? () => {
+              ? (e) => {
                   auto.commit()
                   const el = ref.current
                   // iPhone・iPad で変換の途中に離れた（WebKit は離れた後に変換を決める）: 入力欄のまま、変換が終わってから文章に戻す
@@ -195,16 +210,28 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
                     closing.current?.()
                     closing.current = afterCompositionEnd(el, () => {
                       closing.current = null
+                      // 変換はこれで終わった（WebKit が戻したフォーカスを外すと compositionend は来ない）: 自動の保存も変換の途中でなくする
+                      auto.composition.onCompositionEnd()
                       leave()
                     })
                     return
                   }
                   // 変換の終わりを待っている間（WebKit が戻したフォーカスをまた外した）: 終わってから戻す
                   if (closing.current) return
+                  // 変換の途中に離れたほかの欄へ、WebKit が変換を決めるためにフォーカスを戻した（人が押したのではない）: 入力欄のまま
+                  // 待つ（その欄が変換の終わった後にここへ戻す。戻らなければ、その時に文章に戻す）
+                  if (currentPopSource() === 'edge-flick' && closeUnlessRefocused(e.relatedTarget, el, leave)) return
                   // 押している間は入力欄のまま（押した物は押した時の並びのまま押される）。押し終わったら文章に戻す
                   leave()
                 }
-              : undefined
+              : () => {
+                  // 登録の画面: iPhone・iPad で変換の途中に離れた: 変換が終わるまで WebKit が戻したフォーカスをまた外し、押したほかの欄へ
+                  // 戻す
+                  const el = ref.current
+                  if (!el || !isComposingIn(el) || currentPopSource() !== 'edge-flick') return
+                  leaving.current?.()
+                  leaving.current = holdFocusUntilCompositionEnd(el)
+                }
           }
           {...(autosave ? auto.composition : {})}
           data-testid={testIds.itemMemo}

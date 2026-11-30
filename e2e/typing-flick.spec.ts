@@ -1127,6 +1127,212 @@ test.describe(
   },
 )
 
+// ---------- iPhone・iPad: 欄が残る物から変換の途中にほかの欄・物を押した時と、画面が替わる押し方 ----------
+/** 今フォーカスのある物の data-testid（無ければ要素の名前・body） */
+const focusedId = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement
+    if (!el || el === document.body) return 'body'
+    return el.getAttribute('data-testid') ?? el.tagName
+  })
+/** Task（リストに出す物）の「件名|依頼者」 */
+const listedTasks = (page: Page) =>
+  page.evaluate(() =>
+    Object.values(window.__ds.getData().items)
+      .filter((i) => i.listed)
+      .map((i) => `${i.title}|${i.requester}`),
+  )
+
+test.describe(
+  'iPhone・iPad: 変換の途中にほかの欄・物を押しても、押した欄にフォーカスが残り打った字はそこへ入る。画面が替わる押し方は変換が終わってから替える（e2e/webkitIme.ts で WebKit の変換を真似る）',
+  { tag: ['@s'] },
+  () => {
+    test.describe('iPhone 440×956', () => {
+      test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+      for (const lateMs of [40, 250]) {
+        test(`Task List の入力欄に かいぎ を変換の途中のまま［依頼者］を押し、さとう を打って Enter を2回: かいぎ・さとう の Task を1件足す（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, WEEK)
+          const before = await listedTasks(page)
+          await openStackedList(page, 'task')
+          const input = listInput(page, 'task')
+          await input.click()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await page.getByTestId(listTestIds.taskChip('requester')).tap()
+          await page.waitForTimeout(lateMs + 150)
+          expect(await focusedId(page)).toBe('task-chip-requester-input')
+          expect(await imeType(page, 'さとう'), '依頼者の欄に字が入る').toBe(true)
+          await imeConfirm(page)
+          await page.keyboard.press('Enter')
+          await expect(input).toBeFocused()
+          await page.keyboard.press('Enter')
+          await expect.poll(async () => (await listedTasks(page)).filter((t) => !before.includes(t))).toEqual(['かいぎ|さとう'])
+          expect(await imeStuck(page)).toBe(false)
+        })
+
+        test(`Task List の入力欄に さんぽ を変換の途中のまま週の＋を押す: すばやく足すが開いたままで、打った字はすばやく足すに入る（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, WEEK)
+          await openStackedList(page, 'task')
+          const input = listInput(page, 'task')
+          await input.click()
+          expect(await imeType(page, 'さんぽ')).toBe(true)
+          const plus = page.getByTestId('week-add-2026-11-12-work')
+          await plus.scrollIntoViewIfNeeded()
+          await plus.tap()
+          await page.waitForTimeout(lateMs + 150)
+          const quick = page.getByTestId('quick-add-input')
+          await expect(quick).toBeFocused()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await imeConfirm(page)
+          await expect(quick).toHaveValue('かいぎ')
+          await expect(input).toHaveValue('さんぽ')
+          expect(await imeStuck(page)).toBe(false)
+        })
+
+        test(`すばやく足すに かいぎ を変換の途中のまま、ツールバーの［元に戻す］でほかの週へ移る: 足さずに閉じて、その後も打てる（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, WEEK)
+          const dot = page.getByTestId(`done-${LIST_IDS.dentist}`).first()
+          await dot.scrollIntoViewIfNeeded()
+          await dot.tap()
+          await expect.poll(() => page.evaluate((id) => window.__ds.getData().items[id].done, LIST_IDS.dentist)).toBe(true)
+          await page.getByTestId('cal-next').tap()
+          await expect(page.getByTestId('week-col-2026-11-17')).toBeVisible()
+          const plus = page.getByTestId('week-add-2026-11-17-work')
+          await plus.scrollIntoViewIfNeeded()
+          await plus.tap()
+          const quick = page.getByTestId('quick-add-input')
+          await expect(quick).toBeFocused()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await page.getByTestId('cal-undo').tap()
+          await expect.poll(() => page.evaluate((id) => window.__ds.getData().items[id].done, LIST_IDS.dentist)).toBe(false)
+          await expect(page.getByTestId('week-col-2026-11-12')).toBeVisible()
+          await expect(quick).toHaveCount(0)
+          await page.waitForTimeout(400)
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+          expect(await countByTitle(page, 'かいぎ')).toBe(0)
+          await openStackedList(page, 'task')
+          await listInput(page, 'task').click()
+          expect(await imeType(page, 'さんぽ'), 'Task List の入力欄に字が入る').toBe(true)
+        })
+      }
+
+      for (const [what, testId, hash] of [
+        ['［MIM］', 'open-mim', '#/mim'],
+        ['設定の歯車', 'open-settings', '#/settings'],
+      ] as const)
+        test(`Routine List の入力欄に さんぽ を変換の途中のまま${what}を押す: 変換が終わってから移り、その後も打てる`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page)
+          await openLists(page, WEEK)
+          if (testId === 'open-settings') {
+            // 設定の画面の部品を先に読んでおく（2回目に開く時と同じく、押すとすぐ替わる）
+            await page.getByTestId(testId).click()
+            await expect.poll(() => page.evaluate(() => location.hash)).toBe(hash)
+            await page.getByTestId('brand').click()
+            await page.goto(`#${WEEK}`)
+            await expect(page.getByTestId('top-page')).toBeVisible()
+            await historySettled(page)
+          }
+          await openStackedList(page, 'routine')
+          await listInput(page, 'routine').click()
+          expect(await imeType(page, 'さんぽ')).toBe(true)
+          await page.getByTestId(testId).tap()
+          await expect.poll(() => page.evaluate(() => location.hash)).toBe(hash)
+          await page.waitForTimeout(300)
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+        })
+
+      test('詳細の画面の件名に かい を変換の途中のままメモを押す: メモにフォーカスが残り、打った字はメモに入る（件名は 面談かい）', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+        await openTimedDetail(page, 'o1')
+        const title = page.getByTestId('item-title')
+        await title.tap()
+        expect(await imeType(page, 'かい')).toBe(true)
+        const memo = page.getByTestId('item-memo')
+        await memo.tap()
+        await page.waitForTimeout(200)
+        await expect(memo).toBeFocused()
+        expect(await imeType(page, 'めも')).toBe(true)
+        await imeConfirm(page)
+        await page.locator('.modal h2').first().tap()
+        await expect.poll(() => page.evaluate(() => window.__ds.getData().items.o1?.memo)).toBe('めも')
+        await expect.poll(() => page.evaluate(() => window.__ds.getData().items.o1?.title)).toBe('面談かい')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('詳細の画面のメモに めも を変換の途中のまま、見出しの「メモ」の字を押す: メモは入力欄のまま続けて打て、打てなくならない', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { o1: { ...TIMED.o1, memo: '前のメモ' } } } })
+        await openTimedDetail(page, 'o1')
+        await page.getByTestId('item-memo-view').tap()
+        const memo = page.getByTestId('item-memo')
+        await expect(memo).toBeFocused()
+        expect(await imeType(page, 'めも')).toBe(true)
+        const id = await memo.getAttribute('id')
+        await page.locator(`label[for="${id}"]`).tap()
+        await page.waitForTimeout(300)
+        expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+        await expect(memo).toBeFocused()
+        expect(await imeType(page, 'を'), 'メモに続けて字が入る').toBe(true)
+        await imeConfirm(page)
+        await expect(memo).toHaveValue('前のメモめもを')
+      })
+
+      test('Task List の入力欄に かいぎ を変換の途中のまま横向きにする（956×440 は L）: 変換が終わってから L にし、打てなくならない', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK)
+        await openStackedList(page, 'task')
+        await listInput(page, 'task').click()
+        expect(await imeType(page, 'かいぎ')).toBe(true)
+        await page.setViewportSize({ width: 956, height: 440 })
+        await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'L')
+        await page.waitForTimeout(300)
+        expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+        await expect(listInput(page, 'task')).toHaveValue('かいぎ')
+      })
+    })
+
+    test.describe('iPad 1180×820（L）', () => {
+      test.use({ userAgent: IPAD_UA, viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true })
+      test('右の列の Task List の入力欄に かいぎ を変換の途中のまま Routine の入力欄を押す: 打った字は Routine に入る', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK)
+        const task = listInput(page, 'task')
+        await task.click()
+        expect(await imeType(page, 'かいぎ')).toBe(true)
+        const routine = listInput(page, 'routine')
+        await routine.tap()
+        await page.waitForTimeout(200)
+        await expect(routine).toBeFocused()
+        expect(await imeType(page, 'さんぽ')).toBe(true)
+        await imeConfirm(page)
+        await expect(routine).toHaveValue('さんぽ')
+        await expect(task).toHaveValue('かいぎ')
+        expect(await imeStuck(page)).toBe(false)
+      })
+    })
+  },
+)
+
 // ---------- Android・PC: 時刻の欄を変換の途中に離れても今までどおり（CDP の Input.imeSetComposition） ----------
 test.describe(
   'Android・PC: 時刻の欄に変換の途中の字を残して離れても、今までどおりその場で1回だけ決める',

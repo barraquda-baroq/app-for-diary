@@ -17,6 +17,10 @@
 //   22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。待っている間に WebKit がキーボードで変換を決めるために欄へフォーカスを
 //   戻した時は、人が戻ったとは扱わず（捨てた字を戻さない・決まった字も入れない）、フォーカスをまた畳む・開くボタンへ移す（キーボードを
 //   開き直さない）。人が欄を押して戻った時は、その場で空にして続けて打てる
+// - iPhone・iPad で変換の途中に欄から離れた時（ほかの欄・［依頼者］・行の件名・週の＋・切り替えの列などを押した）は、字はそのまま、
+//   変換が終わるまで WebKit が変換を決めるために欄へ戻したフォーカスをまた外し、押したほかの欄へ変換が終わってから戻す（前は戻った
+//   フォーカスを受け取ったので、押した欄が閉じ、続けて打った字がこの欄へ入った。src/ui/compositionEnd.ts の
+//   holdFocusUntilCompositionEnd）。Android・PC は今までどおり
 // - iPhone でキーボードが出た時は、欄をキーボードの上 16px まで送る（src/ui/keyboardInset.ts の useKeyboardInset が、打っている欄を
 //   見張る。ここでは何もしない。2.7）
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -28,7 +32,8 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { ListKey } from '../../../store/uiStore'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, holdFocusUntilCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { useMediaQuery } from '../../../ui/hooks'
 import { SWIPE_SLOP_PX } from '../../calendar/common/swipe'
 import { flushListDraft, readListDraft, registerDraftClear, writeListDraft } from './listDraft'
@@ -75,6 +80,7 @@ export interface ListInputApi {
     onCompositionUpdate: () => void
     onCompositionEnd: () => void
     onFocus: () => void
+    onBlur: () => void
   }
   /** ［足す］に付ける */
   addProps: {
@@ -113,6 +119,12 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   const clearing = useRef<{ stop: () => void; run: () => void } | null>(null)
   /** 画面が入力欄へフォーカスしている間（focus。空のかたまりの＋など、人の操作で戻す時） */
   const focusing = useRef(false)
+  /** 変換の途中に欄から離れた後、変換が終わるのを待っている間（待つのをやめる関数。holdFocusUntilCompositionEnd） */
+  const leaving = useRef<(() => void) | null>(null)
+  const stopLeaving = useCallback(() => {
+    leaving.current?.()
+    leaving.current = null
+  }, [])
 
   /** 書きかけを替えて控える（now は待たずに） */
   const update = useCallback((next: ListDraft, now = false) => {
@@ -221,6 +233,8 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
     () =>
       registerDraftClear(list, () => {
         const el = field.current
+        // 離れた後の待ちはやめる（捨てる時の待ちが、WebKit が戻したフォーカスを畳む・開くボタンへ移す）
+        stopLeaving()
         const composing = press.current.composing || press.current.commit !== null || isComposingIn(el)
         dispatch({ type: 'reset' })
         pressed.current = ''
@@ -256,7 +270,7 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
         }
         clearText()
       }),
-    [list, dispatch],
+    [list, dispatch, stopLeaving],
   )
 
   // 外れる時: 変換中に［足す］で押し終えた分（変換の終わりを待っている間）は足し、控えていない書きかけは控える
@@ -267,9 +281,10 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
       clearTimeout(dropTimer.current)
       clearing.current?.stop()
       clearing.current = null
+      stopLeaving()
       flushListDraft(latest.current.list)
     },
-    [dispatch],
+    [dispatch, stopLeaving],
   )
 
   const setDraft = useCallback(
@@ -291,13 +306,15 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
     addButton.current = el
   }, [])
   const focus = useCallback(() => {
+    // 画面が欄へ戻す（人の操作で）: 離れた後の待ちはやめる（このフォーカスを WebKit が戻したフォーカスとみない）
+    stopLeaving()
     focusing.current = true
     try {
       field.current?.focus({ preventScroll: true })
     } finally {
       focusing.current = false
     }
-  }, [])
+  }, [stopLeaving])
   const hasText = draft.text.trim() !== ''
 
   const fieldProps = useMemo<ListInputApi['fieldProps']>(
@@ -338,8 +355,19 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
         dropping.current = false
         dispatch({ type: 'focus' })
       },
+      onBlur: () => {
+        const el = field.current
+        // iPhone・iPad で変換の途中に離れた（WebKit は離れた後に変換を決める）: 変換が終わるまで、WebKit が戻したフォーカスを
+        // また外し、押したほかの欄へ戻す。［足す］を押して外した時（■15）・打ちかけを捨てる時（■34）は、それぞれが待つ
+        if (!el || dropping.current || press.current.commit || !isComposingIn(el) || currentPopSource() !== 'edge-flick') return
+        stopLeaving()
+        const stop = holdFocusUntilCompositionEnd(el, () => {
+          if (leaving.current === stop) leaving.current = null
+        })
+        leaving.current = stop
+      },
     }),
-    [draft.text, coarse, dispatch, update, fieldRef],
+    [draft.text, coarse, dispatch, update, fieldRef, stopLeaving],
   )
 
   const addProps = useMemo<ListInputApi['addProps']>(

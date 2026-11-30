@@ -2,6 +2,8 @@
 // 幅の区分を DS の S・M・L にした。docs/SPEC.md の 3.2・4.11）
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { msUntilNextDay, sameDay, todayYmd, type Ymd } from '../domain/dates'
+import { leaveAfterCompositionEnd } from './compositionEnd'
+import { currentPopSource } from './device'
 
 /** 幅の区分（docs/SPEC.md の 3.2）。S は 600px 未満（スマホ）、M は 600〜899px、L は 900px 以上（PC） */
 export type WidthClass = 'S' | 'M' | 'L'
@@ -17,24 +19,36 @@ export function widthClassOf(width: number): WidthClass {
   return 'S'
 }
 
-export function useMediaQuery(query: string): boolean {
+/**
+ * holdWhileComposing: 替わった時に、iPhone・iPad でページの欄が日本語の変換の途中（下線の付いたまま）なら、欄から外して変換が
+ * 終わってから替える（幅の区分。替わると画面を作り直し、変換の途中の欄が消える。WebKit が変換を決める前に消すと、その後はどの欄に
+ * 打っても字が入らなくなる。src/ui/compositionEnd.ts の leaveAfterCompositionEnd）
+ */
+export function useMediaQuery(query: string, holdWhileComposing = false): boolean {
   const get = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false)
   const [matches, setMatches] = useState(get)
   useEffect(() => {
     if (!window.matchMedia) return
     const mql = window.matchMedia(query)
-    const onChange = () => setMatches(mql.matches)
-    onChange()
+    const apply = () => setMatches(mql.matches)
+    const onChange = () => {
+      if (holdWhileComposing && currentPopSource() === 'edge-flick' && leaveAfterCompositionEnd(apply)) return
+      apply()
+    }
+    apply()
     mql.addEventListener('change', onChange)
     return () => mql.removeEventListener('change', onChange)
-  }, [query])
+  }, [query, holdWhileComposing])
   return matches
 }
 
-/** 今の幅の区分（向きを変えた・ウインドウの幅を変えた時はすぐに変わる） */
+/**
+ * 今の幅の区分（向きを変えた・ウインドウの幅を変えた時はすぐに変わる。iPhone・iPad でページの欄が日本語の変換の途中なら、変換が
+ * 終わってから。iPhone も横向きにすると L になる）
+ */
 export function useWidthClass(): WidthClass {
-  const l = useMediaQuery(`(min-width: ${WIDTH_L}px)`)
-  const m = useMediaQuery(`(min-width: ${WIDTH_M}px)`)
+  const l = useMediaQuery(`(min-width: ${WIDTH_L}px)`, true)
+  const m = useMediaQuery(`(min-width: ${WIDTH_M}px)`, true)
   return l ? 'L' : m ? 'M' : 'S'
 }
 
