@@ -13,6 +13,7 @@ import { quickDraftKey, readLocal } from '../../../../store/localDrafts'
 import { useToasts } from '../../../../store/uiStore'
 import { undoIdle } from '../../../../store/undoStore'
 import { renderView, setupCalendarTests } from '../../../../test/renderCalendar'
+import { COMPOSITION_END_WAIT_MS } from '../../../../ui/compositionEnd'
 import * as device from '../../../../ui/device'
 import { EDGE_ZONE_PX } from '../swipe'
 import { testIds } from '../testIds'
@@ -1314,10 +1315,12 @@ describe('iPhone・iPad の端からのフリックで入力をやめる時（ca
     touchAdd()
     expect(items()).toHaveLength(0)
     act(() => void cancelQuickAddByFlick())
+    // 変換の終わりが来ていない（WebKit は外した後に決める）: 入力欄は変換が終わるまで（来なければ COMPOSITION_END_WAIT_MS）残す
+    expect(onClose).not.toHaveBeenCalled()
+    advance(COMMIT_WAIT_MS * 2)
+    expect(items().map((i) => i.title)).toEqual(['かいぎ'])
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledWith('flick')
-    expect(items().map((i) => i.title)).toEqual(['かいぎ'])
-    advance(COMMIT_WAIT_MS * 2)
     advance(CLICK_WAIT_MS * 2)
     expect(items()).toHaveLength(1)
     expect(readLocal(quickDraftKey('2026-11-12', 'private'))).toBeNull()
@@ -1497,7 +1500,8 @@ describe('iPhone・iPad の端からのフリックで入力をやめる時（ca
       advance(BLUR_SETTLE_MS * 2)
       act(() => void cancelQuickAddByFlick())
       touchEnd()
-      advance(BLUR_SETTLE_MS * 2)
+      // 変換の終わりが来ていない（WebKit は外した後に決める）: 入力欄は COMPOSITION_END_WAIT_MS まで残してから閉じる
+      advance(COMPOSITION_END_WAIT_MS)
       expect(onClose).toHaveBeenCalledTimes(1)
       expect(onClose).toHaveBeenCalledWith('flick')
       expect(items()).toHaveLength(0)

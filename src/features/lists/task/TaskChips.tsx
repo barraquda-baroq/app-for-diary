@@ -7,13 +7,14 @@
 // - 決めた値はボタンの字がチップ「開始 11/10」「〆 11/20」「営業部」になり、右の［×］で外せる（押すとまた選び直せる）。
 //   どれも書きかけ（diary-studio:draft:task）に入り、読み込み直しても戻る。足すと空に戻る（common/useListInput）
 // - ■34 で打ちかけを捨てる時（common/listDraft の discardListDraft）は、開いているメニュー・小窓・依頼者の欄も閉じ、依頼者の欄の字は
-//   決めずに捨てる。メニュー・小窓が開いている時の「戻る」（端からのフリックも）は、それだけを閉じる（打ちかけは残す。common/listPopups。
-//   3.1・開発）
+//   決めずに捨てる（依頼者の欄が変換の途中なら、先に欄から外し、変換が終わってから閉じる。src/ui/compositionEnd.ts）。メニュー・小窓が
+//   開いている時の「戻る」（端からのフリックも）は、それだけを閉じる（打ちかけは残す。common/listPopups。3.1・開発）
 // 指の端末・S・M では、ボタン・［×］・候補を 34px 以上にする（4.11。task.css）
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { chipLabel } from '../../../domain/listText'
 import { taskChipOptions, taskEntryWithDates, type TaskDateField } from '../../../domain/taskList'
+import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
 import { XIcon } from '../../../ui/icons'
 import { PopupMenu } from '../../../ui/PopupMenu'
 import { DatePicker } from '../../item/fields/MiniMonth'
@@ -46,6 +47,10 @@ export function TaskChips({ input, today }: TaskChipsProps) {
   const [requesterOpen, setRequesterOpen] = useState(false)
   /** ■34 で捨てた後（開いていた依頼者の欄が離れる時に、捨てた字を書きかけへ戻さない） */
   const dropped = useRef(false)
+  /** 開いている依頼者の欄 */
+  const requesterField = useRef<HTMLInputElement | null>(null)
+  /** 捨てた後、依頼者の欄の変換が終わってから閉じるのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
   const latest = useRef(input)
   latest.current = input
   useListPopup(menu !== null || picking !== null, () => {
@@ -53,16 +58,32 @@ export function TaskChips({ input, today }: TaskChipsProps) {
     setPicking(null)
   })
 
-  useEffect(
-    () =>
-      registerDraftClear('task', () => {
-        dropped.current = true
-        setRequesterOpen(false)
-        setMenu(null)
-        setPicking(null)
-      }),
-    [],
-  )
+  useEffect(() => {
+    const off = registerDraftClear('task', () => {
+      dropped.current = true
+      setMenu(null)
+      setPicking(null)
+      // 依頼者の欄が変換の途中: 先に外し（続く blur では決めない: dropped）、変換が終わってから閉じる
+      const el = requesterField.current
+      if (el && isComposingIn(el)) {
+        if (document.activeElement === el) el.blur()
+        if (isComposingIn(el)) {
+          closing.current?.()
+          closing.current = afterCompositionEnd(el, () => {
+            closing.current = null
+            flushSync(() => setRequesterOpen(false))
+          })
+          return
+        }
+      }
+      setRequesterOpen(false)
+    })
+    return () => {
+      off()
+      closing.current?.()
+      closing.current = null
+    }
+  }, [])
 
   /** 日付を選んだ・外した（6.3 のそろえ方を当てて、開始日と締め切り日だけを替える） */
   const setDates = (edit: { start?: string | null; due?: string | null }) => {
@@ -108,6 +129,8 @@ export function TaskChips({ input, today }: TaskChipsProps) {
 
   const openRequester = () => {
     dropped.current = false
+    closing.current?.()
+    closing.current = null
     // 押した出来事の中で欄を出してフォーカスする（iPhone でもキーボードが出る。P3）
     flushSync(() => setRequesterOpen(true))
   }
@@ -121,6 +144,9 @@ export function TaskChips({ input, today }: TaskChipsProps) {
             label="依頼者"
             className="task-chip-requester"
             testId={taskTestIds.chipRequesterInput}
+            fieldRef={(el) => {
+              requesterField.current = el
+            }}
             onCommit={(requester, how) => {
               if (dropped.current) return
               setRequesterOpen(false)

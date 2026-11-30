@@ -35,6 +35,7 @@ import {
   storedDraft,
   type ListName,
 } from './listHelpers'
+import { imeConfirm, imeRefocused, imeStuck, imeType, installWebkitIme } from './webkitIme'
 
 collectDiagnosticsOnFailure()
 
@@ -299,6 +300,106 @@ test.describe('■36 iPhone: 打っている間の端からのフリックは入
 })
 
 // ---------- iPad の縦向き（M。リストは画面の下へ並ぶ） ----------
+// ---------- 変換の途中にやめた後に打てなくなる（WebKit の変換を真似る。22. の「段階3の2回目の直し（c36306b）を試した答え」） ----------
+test.describe(
+  'iPhone: 変換の途中に端から払って入力をやめた後も、どの欄にも打った字が入る（e2e/webkitIme.ts で WebKit の変換を真似る。Chromium に iPhone の UA）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA })
+
+    test('作者の記録と同じ順（S の週のすばやく足す2回・Routine List 2回・Task List 2回。どれも変換の途中に右の端から払う）でやめた後も、Routine・Task の入力欄・週のすばやく足す・ツールバーの＋の登録の画面の件名・日のすばやく足すに打った字が入り、足せる', async ({
+      page,
+    }) => {
+      await installWebkitIme(page)
+      await openLists(page, WEEK)
+      const quick = page.getByTestId('quick-add-input')
+      for (const text of ['かいぎ', 'しりょう']) {
+        await page.getByTestId('week-add-2026-11-12-work').tap()
+        await expect(quick).toBeFocused()
+        expect(await imeType(page, text)).toBe(true)
+        await edgeFlick(page, 'right', { y: await flickY(page, quick) })
+        await expect(quick).toHaveCount(0)
+      }
+      for (const list of ['routine', 'task'] as const) {
+        await showList(page, list, 'switch')
+        const input = listInput(page, list)
+        for (const text of ['さんぽ', 'よむ']) {
+          await input.click()
+          await expect(input).toBeFocused()
+          expect(await imeType(page, text)).toBe(true)
+          await edgeFlick(page, 'right', { y: await flickY(page, input) })
+          await expect(input).toHaveValue('')
+          // キーボードが変換を決める時に WebKit が欄へフォーカスを戻しても、捨てた字は戻らず、フォーカスもまた外れる
+          await expect.poll(() => imeRefocused(page)).toBeGreaterThan(0)
+          await expect(input).not.toBeFocused()
+          await expect(input).toHaveValue('')
+        }
+      }
+      expect(await countByTitle(page, 'かいぎ')).toBe(0)
+
+      /** 押して（フォーカスして）text を打ち、候補を押して決める */
+      const typeIn = async (target: Locator, text: string) => {
+        await target.click()
+        await expect(target).toBeFocused()
+        expect(await imeType(page, text), `${text} を打つと欄に字が入る`).toBe(true)
+        await imeConfirm(page)
+        await expect(target).toHaveValue(text)
+      }
+      await showList(page, 'routine', 'switch')
+      await typeIn(listInput(page, 'routine'), '散歩')
+      await page.getByTestId(listTestIds.add('routine')).click()
+      await expect(listSection(page, 'routine')).toContainText('散歩')
+      await showList(page, 'task', 'switch')
+      await typeIn(listInput(page, 'task'), '名刺')
+      await page.getByTestId(listTestIds.add('task')).click()
+      await expect.poll(() => countByTitle(page, '名刺')).toBe(1)
+      const plus = page.getByTestId('week-add-2026-11-13-work')
+      await plus.scrollIntoViewIfNeeded()
+      await plus.tap()
+      await typeIn(quick, '会議')
+      await page.keyboard.press('Enter')
+      await expect.poll(() => countByTitle(page, '会議')).toBe(1)
+      await page.keyboard.press('Escape')
+      await expect(quick).toHaveCount(0)
+      await page.getByTestId('cal-add').click()
+      const title = page.getByTestId('item-title')
+      await expect(title).toBeFocused()
+      await typeIn(title, '眼科の予約')
+      await page.getByTestId('item-register').click()
+      await expect.poll(() => countByTitle(page, '眼科の予約')).toBe(1)
+      await page.evaluate((path) => (window.location.hash = path), DAY)
+      await expect(page.getByTestId('view-day')).toBeVisible()
+      await page.getByTestId('day-add-work').tap()
+      await typeIn(quick, '日の予定')
+      await page.keyboard.press('Enter')
+      await expect.poll(() => countByTitle(page, '日の予定')).toBe(1)
+      expect(await imeStuck(page)).toBe(false)
+    })
+
+    test('すばやく足すで変換の途中にツールバーの＋を押す: 見えている字を1回だけ足して閉じ、開いた登録の画面の件名に打った字が入る（打てなくならない）', async ({
+      page,
+    }) => {
+      await installWebkitIme(page)
+      await openLists(page, WEEK)
+      const quick = page.getByTestId('quick-add-input')
+      await page.getByTestId('week-add-2026-11-12-work').tap()
+      await expect(quick).toBeFocused()
+      expect(await imeType(page, 'かいぎ')).toBe(true)
+      await page.getByTestId('cal-add').tap()
+      const title = page.getByTestId('item-title')
+      await expect(title).toBeVisible()
+      await expect(quick).toHaveCount(0)
+      await expect.poll(() => countByTitle(page, 'かいぎ')).toBe(1)
+      await title.click()
+      await expect(title).toBeFocused()
+      expect(await imeType(page, 'がんか')).toBe(true)
+      await imeConfirm(page)
+      await expect(title).toHaveValue('がんか')
+      expect(await imeStuck(page)).toBe(false)
+    })
+  },
+)
+
 test.describe('■36 iPad の縦向き（820×1180・M。Chromium に iPad の UA）', { tag: ['@s'] }, () => {
   test.use({ userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true })
 

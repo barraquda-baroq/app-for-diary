@@ -11,10 +11,16 @@
 // - 書きかけは打つたびに控え（少し待ってまとめる。閉じる・裏に回る時はまとめて控える）、開いた時に戻す。足したら消す
 // - ■34: 開いているリストを端からのフリック・OS の［戻る］で畳む時（discardListDraft）は、欄を空にし（変換の途中なら決めた字も
 //   入れない）、書きかけも消す。変換の途中で欄にフォーカスがあれば、先にフォーカスをそのリストの見出しの畳む・開くボタンへ移して
-//   （欄から外して変換を終えてもらって）から空にする（変換中のまま欄を空にすると、iPhone ではキーボードの変換候補が残り続けた。12.1）
+//   （欄から外して変換を終えてもらって）から空にする（変換中のまま欄を空にすると、iPhone ではキーボードの変換候補が残り続けた。12.1）。
+//   iPhone・iPad の WebKit は外した後に変換を決めるので、欄の字は変換が終わってから空にする（チップ・書きかけはすぐ捨てる。その前に
+//   空にすると、WebKit の変換の印が消えた字を指したまま残り、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts。
+//   22. の「段階3の2回目の直し（c36306b）を試した答え」）。待っている間に WebKit がキーボードで変換を決めるために欄へフォーカスを
+//   戻した時は、人が戻ったとは扱わず（捨てた字を戻さない・決まった字も入れない）、フォーカスをまた畳む・開くボタンへ移す（キーボードを
+//   開き直さない）。人が欄を押して戻った時は、その場で空にして続けて打てる
 // - iPhone でキーボードが出た時は、欄をキーボードの上 16px まで送る（src/ui/keyboardInset.ts の useKeyboardInset が、打っている欄を
 //   見張る。ここでは何もしない。2.7）
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type {
   ChangeEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -22,6 +28,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { ListKey } from '../../../store/uiStore'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { useMediaQuery } from '../../../ui/hooks'
 import { SWIPE_SLOP_PX } from '../../calendar/common/swipe'
 import { flushListDraft, readListDraft, registerDraftClear, writeListDraft } from './listDraft'
@@ -102,6 +109,10 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   /** 打ちかけを捨てた後の、変換の決まった字を入れない間 */
   const dropping = useRef(false)
   const dropTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** 打ちかけを捨てた後、変換が終わってから欄の字を空にするのを待っている間（stop で待つのをやめ、run ですぐ空にする） */
+  const clearing = useRef<{ stop: () => void; run: () => void } | null>(null)
+  /** 画面が入力欄へフォーカスしている間（focus。空のかたまりの＋など、人の操作で戻す時） */
+  const focusing = useRef(false)
 
   /** 書きかけを替えて控える（now は待たずに） */
   const update = useCallback((next: ListDraft, now = false) => {
@@ -113,6 +124,8 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   /** 足す（入力欄の今の字で。空なら押した時に見えていた字）。足せたら欄とチップを空にして true */
   const addNow = useCallback(
     (fallback?: string): boolean => {
+      // 捨てた打ちかけの字（変換が終わるまで欄に残している）は足さない
+      if (clearing.current) return false
       const cur = latest.current.draft
       let shown = field.current?.value ?? cur.text
       if (!shown.trim() && fallback?.trim()) shown = fallback
@@ -163,7 +176,7 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   // 押した・離した・押した後の mousedown・click を、window の捕まえる段階で見る（変換中に押した［足す］の分だけ。指を離した後の
   // mousedown・click は、画面が動いて指の下に別の物が来ていても、その物の操作にしない）
   useEffect(() => {
-    const onDown = () => void dispatch({ type: 'windowdown' })
+    const onDown = (e: PointerEvent) => void dispatch({ type: 'windowdown', pointer: e.pointerId })
     const onUp = (e: PointerEvent) => {
       const p = press.current.press
       if (!p || p.up || p.pointer !== e.pointerId) return
@@ -207,21 +220,41 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
   useEffect(
     () =>
       registerDraftClear(list, () => {
-        const composing = press.current.composing || press.current.commit !== null
+        const el = field.current
+        const composing = press.current.composing || press.current.commit !== null || isComposingIn(el)
         dispatch({ type: 'reset' })
         pressed.current = ''
-        if (composing) {
-          dropping.current = true
+        clearing.current?.stop()
+        clearing.current = null
+        latest.current = { ...latest.current, draft: EMPTY_DRAFT }
+        /** 欄の字を空にする（変換の途中だった時は、続いて決まる字を DROP_COMPOSITION_MS の間は入れない） */
+        const clearText = () => {
+          clearing.current = null
+          const cur = field.current
+          if (cur) cur.value = ''
+          setDraftState(EMPTY_DRAFT)
+          if (!composing) return
           clearTimeout(dropTimer.current)
           dropTimer.current = setTimeout(() => (dropping.current = false), DROP_COMPOSITION_MS)
         }
-        const el = field.current
+        if (!composing) {
+          clearText()
+          return
+        }
+        dropping.current = true
+        clearTimeout(dropTimer.current)
         // 変換の途中で欄にフォーカスがあれば、先に外して変換を終えてもらう（フォーカスは、畳む時と同じくそのリストの見出しの畳む・
         // 開くボタンへ。リストの枠の外の欄なら外すだけ）。続いて決まる字は dropping の間なので入れない
-        if (el && composing && document.activeElement === el && !releaseFocusBeforeFold(el.closest('.list-panel'))) el.blur()
-        if (el) el.value = ''
-        latest.current = { ...latest.current, draft: EMPTY_DRAFT }
-        setDraftState(EMPTY_DRAFT)
+        if (el && document.activeElement === el && !releaseFocusBeforeFold(el.closest('.list-panel'))) el.blur()
+        // まだ変換中（WebKit は外した後に決める）: チップはすぐ外し、欄の字は変換が終わってから空にする（描き直しもその場で済ませる:
+        // 縮んだ分で見えている物を戻す src/features/top/keepOnScreen.ts が、その後に測る）
+        if (isComposingIn(el)) {
+          setDraftState((d) => ({ ...EMPTY_DRAFT, text: d.text }))
+          const run = () => flushSync(clearText)
+          clearing.current = { stop: afterCompositionEnd(el, run), run }
+          return
+        }
+        clearText()
       }),
     [list, dispatch],
   )
@@ -232,19 +265,39 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
       dispatch({ type: 'flush' })
       clearTimeout(wait.current)
       clearTimeout(dropTimer.current)
+      clearing.current?.stop()
+      clearing.current = null
       flushListDraft(latest.current.list)
     },
     [dispatch],
   )
 
-  const setDraft = useCallback((patch: Partial<ListDraft>) => update({ ...latest.current.draft, ...patch }), [update])
+  const setDraft = useCallback(
+    (patch: Partial<ListDraft>) => {
+      // 捨てた打ちかけの字が残っている間にチップを選んだ: 先に欄を空にする（捨てた字に新しいチップを付けない）
+      const c = clearing.current
+      if (c) {
+        c.stop()
+        c.run()
+      }
+      update({ ...latest.current.draft, ...patch })
+    },
+    [update],
+  )
   const fieldRef = useCallback((el: Field | null) => {
     field.current = el
   }, [])
   const addRef = useCallback((el: HTMLButtonElement | null) => {
     addButton.current = el
   }, [])
-  const focus = useCallback(() => field.current?.focus({ preventScroll: true }), [])
+  const focus = useCallback(() => {
+    focusing.current = true
+    try {
+      field.current?.focus({ preventScroll: true })
+    } finally {
+      focusing.current = false
+    }
+  }, [])
   const hasText = draft.text.trim() !== ''
 
   const fieldProps = useMemo<ListInputApi['fieldProps']>(
@@ -268,6 +321,20 @@ export function useListInput({ list, onAdd }: ListInputOptions): ListInputApi {
       onCompositionUpdate: () => void dispatch({ type: 'compositionstart' }),
       onCompositionEnd: () => void dispatch({ type: 'compositionend' }),
       onFocus: () => {
+        const c = clearing.current
+        const el = field.current
+        // 捨てた打ちかけの字が残っている間に、WebKit がキーボードで変換を決めるために戻したフォーカス（人が戻したのではない）: 捨てた
+        // まま、またフォーカスを畳む・開くボタンへ（キーボードを開き直さない。続いて決まる字は dropping の間なので入れない。欄の字は、
+        // 変換が終わったとみなした後に空にする）
+        if (c && el && !focusing.current && refocusedToConfirm(el)) {
+          if (!releaseFocusBeforeFold(el.closest('.list-panel'))) el.blur()
+          return
+        }
+        // 捨てた打ちかけの字が残っている間に人が戻ってきた: 先に空にする（続けて打つ字を後から消さない）
+        if (c) {
+          c.stop()
+          c.run()
+        }
         dropping.current = false
         dispatch({ type: 'focus' })
       },

@@ -34,6 +34,11 @@
 // - 外を押した指でなぞってスクロール・拡大した時（ブラウザが指を受け取った pointercancel）は、外を押したとは扱わない。フォーカスが
 //   入力欄に残っていれば（指でなぞってもフォーカスは動かない）、足さず閉じない（キーボードを出したまま週を見て、続けて打てる）
 // - 日本語の変換中の Enter（isComposing・Safari の keyCode 229）と、空白だけの件名では足さない（D42）
+// - iPhone・iPad で変換の途中（下線の付いたかな）に外を押した時は、押した時（pointerdown）に入力欄から外してキーボードに変換を決めて
+//   もらう（■15 の［足す］と同じ。押している間に決まる）。押し終わってもまだ変換の途中なら、入力欄を残したまま変換が終わってから
+//   （終わりが来なければ 0.3秒で）足して閉じる（iPhone・iPad の WebKit は外した後に変換を決める。決める前に入力欄を外すと、その後は
+//   どの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。22. の「段階3の2回目の直し（c36306b）を試した答え」）。押した指で
+//   なぞってスクロールした時は、今までどおり閉じず、入力欄へ戻す
 // - 外を押して閉じる時は、押し終わってから閉じる（開発）: 押した時（pointerdown）にすぐ閉じると、入力欄が元の行に戻って下の物が
 //   上へずれ（ウィークリーの S は入力欄 40px が「＋」の行 28px に戻る）、指を離した時（click）に指の下にあるのが押した物と違う物に
 //   なる（違う予定の詳細が開く・違う予定が完了になる）。押した所からドラッグを始めた時（ウィークリー）も、並びが掴んだカードの下で
@@ -49,7 +54,11 @@
 //   iPhone の身振りも同じ）は、入力をやめるだけ: 字があっても足さずに閉じ（flick。作者「入力確定前の内容で払ったものは登録しない」。
 //   22. の a228a81 を試した答え）、打った字も捨て（その日・その区分の書きかけを消す。同じ日・同じ区分で開き直すと空。聞かない。作者
 //   「文字残しは必要ないです」。22. の「端からのフリックの3回目の直した版（788e842）を試した答え」）、入力欄からフォーカスを外す
-//   （キーボードを閉じる。外れた時にブラウザが変換の途中の字を決めて書いても、書きかけには入れない）。モードは替えず、ページも
+//   （キーボードを閉じる。外れた時にブラウザが変換の途中の字を決めて書いても、書きかけには入れない）。変換の途中だった時は、先に
+//   入力欄から外し、変換が終わってから閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に入力欄を外すと、WebKit の
+//   変換の印が消えた字を指したまま残り、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts。22. の「段階3の2回目の
+//   直し（c36306b）を試した答え」。待っている間に WebKit がキーボードで変換を決めるために入力欄へフォーカスを戻しても、またすぐ外す:
+//   キーボードを開き直さない）。モードは替えず、ページも
 //   動かさない（そのフリックは使い切る。作者「カレンダーのクイック入力（年月週日の右の＋ではない方）も、入力画面をキャンセルする
 //   だけでモード移行は必要ないです、画面の上下移動もなし」。22. の ■36。前の版は、閉じてからモードを回していた。入力欄が見える所の
 //   上の外にある時に、閉じて「＋」の行に戻って縮んでも見えている物が動かないようにするのは、src/features/top/keepOnScreen.ts）。外を押して
@@ -79,6 +88,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { shortDateLabel } from '../../../../domain/dates'
 import { toastText, undoText } from '../../../../domain/itemText'
 import { ITEM_KIND_LABELS } from '../../../../domain/trash'
@@ -90,6 +100,7 @@ import { swipeLog } from '../../../../history/swipeLog'
 import { edgeOfScreen } from '../../../../history/edgeFlick'
 import { attempt } from '../../../../store/uiStore'
 import { itemChange, notifyUndoable, recordStep } from '../../../../store/undoStore'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../../ui/compositionEnd'
 import { currentPopSource } from '../../../../ui/device'
 import { CheckIcon } from '../../../../ui/icons'
 import { KEEP_QUICK_ADD } from '../../../../ui/keepQuickAdd'
@@ -288,6 +299,13 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
   /** 端からのフリックでやめた（この後に来る入力の字は書きかけに入れない） */
   const discarded = useRef(false)
   /**
+   * 閉じると決めた後、変換が終わってから閉じるのを待っている間（端からのフリックでやめた・iPhone・iPad で変換の途中に外を押した。
+   * reason は閉じ方、stop で待つのをやめる）
+   */
+  const closeWait = useRef<{ reason: QuickAddCloseReason; stop: () => void } | null>(null)
+  /** iPhone・iPad で変換の途中に外を押した時に、押した時に入力欄から外した（押した指でなぞった時は、入力欄へ戻す） */
+  const blurredForPress = useRef(false)
+  /**
    * iPhone・iPad で画面の端を指で押した分（端からのフリックの指。id は押した指、x・y は押した所）。外を押したとはまだ扱わず、離した時に
    * 決める。この間に入力欄から外れたフォーカスも離した時に決め、この指でドラッグを始めたら外を押してドラッグした分にする（前の版が
    * 残した履歴へ iPhone の身振りが始まって、離す出来事も取り消しも来なかった指は、次に押すまで残る）
@@ -406,6 +424,31 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
    */
   const finish = (pressed: QuickAddCloseReason) => {
     pending.current = null
+    blurredForPress.current = false
+    if (closeWait.current) return
+    // 端からのフリックでやめる・iPhone・iPad で外を押して閉じる時に、まだ変換の途中（WebKit は外した後に決める）: 先に入力欄から外し、
+    // 変換が終わってから閉じる（描き直しもその場で済ませる: 縮んだ分で見えている物を戻す src/features/top/keepOnScreen.ts が、その後に
+    // 測る）
+    const el = input.current
+    if ((pressed === 'flick' || (pressed === 'press' && currentPopSource() === 'edge-flick')) && el && isComposingIn(el)) {
+      if (document.activeElement === el) el.blur()
+      if (isComposingIn(el)) {
+        const wait = {
+          reason: pressed,
+          stop: afterCompositionEnd(el, () => {
+            closeWait.current = null
+            flushSync(() => finishNow(wait.reason))
+          }),
+        }
+        closeWait.current = wait
+        return
+      }
+    }
+    finishNow(pressed)
+  }
+
+  /** 閉じる（finish の続き） */
+  const finishNow = (pressed: QuickAddCloseReason) => {
     // ［足す］で押し終えた後、変換の終わりを待っている間に閉じる: 押した分を先に足す
     flushCommit()
     const reason = pressed === 'press' && dragged.current ? 'drag' : pressed
@@ -502,11 +545,15 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       const p = press.current
       if (!p) return
       const active = document.activeElement
-      if (pending.current && !dragged.current && active && box.current?.contains(active)) {
+      const inBox = !!active && !!box.current?.contains(active)
+      if (pending.current && !dragged.current && (inBox || blurredForPress.current)) {
         window.clearTimeout(p.timer)
         press.current = null
         pending.current = null
         closing.current = false
+        // 変換の途中に押した時に外した: 入力欄へ戻す（打った字はそのまま）
+        if (blurredForPress.current && !inBox) input.current?.focus({ preventScroll: true })
+        blurredForPress.current = false
         return
       }
       endPress()
@@ -514,6 +561,14 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
     const onDown = (e: PointerEvent) => {
       // 前に端の幅の中の［足す］を押した指の、離した出来事が来なかった（この押しで決める）
       edgeHeld.current = false
+      // 前に変換中に押した［足す］の指を、離した出来事も取り消しも来ないまま別の指で押した（iPhone の身振りが指を取った）: 押した指で
+      // スクロールした時と同じに決める（外れたまま。この押しの mousedown・click は止めない。外を押したなら、押し終わってから足して閉じる）
+      const stale = addPress.current
+      if (stale && !stale.up && stale.id !== e.pointerId) {
+        addPress.current = null
+        dropCommit()
+        composingText.current = false
+      }
       // 元に戻す・やり直すのボタン（KEEP_QUICK_ADD）の上では閉じない
       const keep = e.target instanceof Element && e.target.closest(`[${KEEP_QUICK_ADD}]`) !== null
       const outside = !!box.current && e.target instanceof Node && !box.current.contains(e.target) && !keep
@@ -530,7 +585,15 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       // 前に変換中に押した［足す］の click は来なかった（待つのをやめる。次に押した物の click は捨てない）
       if (addPress.current?.up) addPress.current = null
       press.current = {}
-      if (outside) close('press')
+      if (!outside) return
+      close('press')
+      // iPhone・iPad で変換の途中に外を押した: 押した時に入力欄から外して、押している間にキーボードに変換を決めてもらう（■15 の［足す］と
+      // 同じ。閉じるのは押し終わってから）
+      const el = input.current
+      if (!closeWait.current && currentPopSource() === 'edge-flick' && el && document.activeElement === el && isComposingIn(el)) {
+        blurredForPress.current = true
+        el.blur()
+      }
     }
     const onUp = (e: PointerEvent) => {
       const g = edge.current
@@ -644,15 +707,24 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       addPress.current = null
       edge.current = null
       edgeHeld.current = false
+      // 外を押して閉じると決めて、変換の終わりを待っている間: 足さずに閉じるに替える（打った字も捨てる）
+      const w = closeWait.current
+      if (w) {
+        w.reason = 'flick'
+        discarded.current = true
+        return true
+      }
       if (closing.current && !pending.current) return false
       closing.current = true
       window.clearTimeout(settleTimer.current)
       discarded.current = true
-      finish('flick')
       // キーボードを閉じる（閉じると決めた後なので、続く blur では何もしない。外れた時にブラウザが変換の途中の字を決めて書いても
-      // （WebKit）、書きかけには入れない（change）。ページは動かさない）
+      // （WebKit）、書きかけには入れない（change）。ページは動かさない）。閉じる前に外す: 変換の途中なら、入力欄が残っている間に
+      // 変換を決めてもらう
       const active = document.activeElement
       if (active instanceof HTMLElement && box.current?.contains(active)) active.blur()
+      // まだ変換中なら、変換が終わってから閉じる（finish）
+      finish('flick')
       return true
     }
     flickListeners.add(onFlick)
@@ -676,6 +748,15 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       press.current = null
       window.clearTimeout(settleTimer.current)
       addPress.current = null
+      // 閉じると決めて、変換が終わるのを待っている間に画面が外した（ほかの日の「＋」を押した・週が替わった。閉じたとは伝えない）:
+      // 端からのフリックでやめた分は今までどおり打った字を捨て、外を押して閉じる分は字があれば足す（ドラッグした時は足さない）
+      const w = closeWait.current
+      if (w) {
+        w.stop()
+        closeWait.current = null
+        if (w.reason === 'flick') writeLocal(latest.current.key, null)
+        else if (!dragged.current) addOnClose()
+      }
       // ［足す］で押し終えた後、変換の終わりを待っている間に画面が外した: 押した分は足す
       flushCommit()
       // 閉じた（画面が外した）・日が替わった時は、待つのをやめる。外を押して閉じると決めた後に、押し終わる前に画面が外した
@@ -843,12 +924,18 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
             c.timer = window.setTimeout(commitEnded, 0)
           }}
           onFocus={() => {
+            // 閉じるのを待っている間に、WebKit がキーボードで変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+            if (closeWait.current && refocusedToConfirm(input.current)) {
+              input.current?.blur()
+              return
+            }
             // 入力欄へ戻った（押し終わりを待っている間は、そのまま閉じる）。フォーカスが来た所は変換していない（外れた後に変換の
             // 終わりが来ないブラウザで、変換中の印を残さない）
             away.current = false
             composingText.current = false
             window.clearTimeout(settleTimer.current)
-            if (!pending.current) closing.current = false
+            // 閉じると決めて、変換が終わるのを待っている間は、そのまま閉じる
+            if (!pending.current && !closeWait.current) closing.current = false
           }}
           placeholder="件名"
           aria-label={`${shortDateLabel(date)}の${ITEM_KIND_LABELS[kind]}の予定を足す`}

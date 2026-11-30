@@ -19,6 +19,7 @@ import { quickDraftKey, readLocal } from '../../store/localDrafts'
 import { useStackedLists } from '../../store/uiStore'
 import { FakeWindow } from '../../test/fakeHistoryWindow'
 import { renderAt, setupCalendarTests } from '../../test/renderCalendar'
+import { COMPOSITION_END_WAIT_MS } from '../../ui/compositionEnd'
 import * as device from '../../ui/device'
 import { BLUR_SETTLE_MS } from '../calendar/common/parts/QuickAdd'
 import { screenOf } from '../calendar/common/calendarHistory'
@@ -133,11 +134,18 @@ async function swipeFrom(
 const swipeFromLeft = (target: Element, opts: { pointerFirst?: boolean; hold?: number } = {}) => swipeFrom(target, opts)
 
 /**
- * WebKit が、欄から外れた時に変換の途中の字を決めて書く（入力の出来事を送る）のを真似る（Chromium・jsdom は書かない）。その欄が
- * 次に外れた時に1回だけ、text を入れて input を送る
+ * WebKit が、欄から外れた時に変換の途中の字を決めて書く（入力の出来事と変換の終わりを送る）のを真似る（Chromium・jsdom は書かない）。
+ * その欄が次に外れた時に1回だけ、text を入れて input を送り、compositionend を送る
  */
 function commitOnBlur(el: HTMLInputElement | HTMLTextAreaElement, text: string) {
-  el.addEventListener('blur', () => fireEvent.input(el, { target: { value: text } }), { once: true })
+  el.addEventListener(
+    'blur',
+    () => {
+      fireEvent.input(el, { target: { value: text } })
+      fireEvent.compositionEnd(el)
+    },
+    { once: true },
+  )
 }
 
 describe('■36 打っている間の端からのフリック（iPhone・iPad。本物のトップの画面で）', () => {
@@ -225,9 +233,14 @@ describe('■36 打っている間の端からのフリック（iPhone・iPad。
     fireEvent.compositionStart(input)
     fireEvent.change(input, { target: { value: 'かいぎしつ' } })
     act(() => history.flick(-1))
+    // 欄の字は変換が終わってから空にする（WebKit は外した後に決める。src/ui/compositionEnd.ts）
+    expect(input.value).toBe('かいぎしつ')
     // 外れた後にブラウザが変換を決めて書く
     fireEvent.compositionEnd(input)
     fireEvent.change(input, { target: { value: '会議室' } })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
     expect(input.value).toBe('')
     expect(document.activeElement).toBe(screen.getByTestId(listTestIds.fold('task')))
     expect(lists().collapsed.task).toBe(false)
@@ -490,6 +503,10 @@ describe('■36 端の指の出来事の順（iPhone と同じ順で送る）', 
       fireEvent.compositionStart(input)
       fireEvent.change(input, { target: { value: '会議室よやく' } })
       await swipeFrom(screen.getByTestId(listTestIds.add('task')), { side: 1, pointerFirst })
+      // 変換の終わりが来ない（jsdom）: 欄の字は COMPOSITION_END_WAIT_MS まで残してから空にする
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, COMPOSITION_END_WAIT_MS + 20))
+      })
       expect(input.value).toBe('')
       expect(localStorage.getItem(draftKey('task'))).toBeNull()
       expect(lists().collapsed.task).toBe(false)
@@ -506,8 +523,9 @@ describe('■36 端の指の出来事の順（iPhone と同じ順で送る）', 
       fireEvent.change(input, { target: { value: 'かいぎ' } })
       vi.spyOn(document, 'hasFocus').mockReturnValue(true)
       await swipeFrom(screen.getByTestId(testIds.quickAddButton), { side: 1, pointerFirst, hold: BLUR_SETTLE_MS + 80 })
+      // 変換の終わりが来ない（jsdom）: 入力欄は COMPOSITION_END_WAIT_MS まで残してから閉じる
       await act(async () => {
-        await new Promise((r) => setTimeout(r, BLUR_SETTLE_MS + 80))
+        await new Promise((r) => setTimeout(r, COMPOSITION_END_WAIT_MS + 20))
       })
       expect(screen.queryByTestId(testIds.quickAddInput)).toBeNull()
       expect(readLocal(quickDraftKey('2026-11-12', 'work'))).toBeNull()

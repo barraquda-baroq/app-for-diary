@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushAllDrafts } from '../../../store/draftRegistry'
 import { setTestMedia } from '../../../test/renderCalendar'
+import { COMPOSITION_END_WAIT_MS } from '../../../ui/compositionEnd'
+import { fieldCancelOf } from './fieldCancel'
 import { useInlineEdit, type InlineEditOptions } from './useInlineEdit'
 
 afterEach(() => {
@@ -122,5 +124,39 @@ describe('S3 その場で直す（P3・開発）', () => {
     fireEvent.change(second.field(), { target: { value: '会議室B' } })
     second.unmount()
     expect(second.onSave).toHaveBeenCalledWith('会議室B')
+  })
+})
+
+describe('変換の途中に端からのフリックでやめた後（docs/SPEC.md の 22. の「段階3の2回目の直し（c36306b）を試した答え」）', () => {
+  /** 直すのを始めるボタンが、直している間も出ている行 */
+  function RowWithStart(props: InlineEditOptions) {
+    const edit = useInlineEdit(props)
+    return (
+      <>
+        {edit.editing ? <input aria-label="直す" {...edit.inputProps} /> : <span>{props.value}</span>}
+        <button type="button" onClick={edit.start}>
+          直し始める
+        </button>
+      </>
+    )
+  }
+
+  it('変換の終わりを待っている間に、また直し始めた時は、待っていた閉じ方をやめる（直し始めた欄は閉じない）', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const onSave = vi.fn()
+    render(<RowWithStart value="会議室の予約" onSave={onSave} />)
+    fireEvent.click(screen.getByText('直し始める'))
+    const field = screen.getByLabelText('直す') as HTMLInputElement
+    fireEvent.compositionStart(field)
+    fireEvent.change(field, { target: { value: 'かいぎ' } })
+    act(() => fieldCancelOf(field)?.())
+    // 欄は変換が終わるまで残る
+    expect(screen.getByLabelText('直す')).toBe(field)
+    fireEvent.click(screen.getByText('直し始める'))
+    act(() => {
+      vi.advanceTimersByTime(COMPOSITION_END_WAIT_MS + 50)
+    })
+    expect(screen.getByLabelText('直す')).toBeTruthy()
+    expect(onSave).not.toHaveBeenCalled()
   })
 })
