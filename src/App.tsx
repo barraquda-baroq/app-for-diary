@@ -30,6 +30,7 @@ import { createAppHistory, setHistoryHandler } from './history/appHistory'
 import { attachEdgeFlick } from './history/edgeFlick'
 import { paths } from './routes'
 import { canShowData, useSync } from './sync/controller'
+import { deferUntilCompositionEnd } from './ui/compositionEnd'
 import { ErrorBoundary, ErrorScreen } from './ui/ErrorBoundary'
 import { currentPlatform, exitStyleOf, isStandalone, popSourceOf } from './ui/device'
 import { AppFrame } from './ui/Layout'
@@ -145,6 +146,8 @@ function createAppRouter() {
   // S・M で開いているリストを見ている時の「戻る」（iPhone・iPad は左右どちらのフリックも）: そのリストを畳む（履歴は動かさない。■34）
   setHistoryHandler('listOpen', listOpenNow)
   setHistoryHandler('closeList', closeShownList)
+  // iPhone・iPad の端からのフリックで小さな画面から戻る時、変換の途中なら先に欄から外し、変換が終わってから戻る（docs/SPEC.md の 3.1）
+  setHistoryHandler('holdBack', deferUntilCompositionEnd)
   // iPhone・iPad: 画面の端から払った指を window で受け取り、履歴の flick に渡す（どの画面の上でも。src/history/edgeFlick.ts。
   // ブラウザの履歴を1つのままにする形の時だけ付き、Android・PC には付かない）
   attachEdgeFlick(history, { dragging: dragActive })

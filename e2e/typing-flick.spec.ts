@@ -11,7 +11,7 @@
 // やめた時は打っていた所（そのリスト）を表示中にするので、打っていない次のフリックはそのリストをその場で畳む（見出しを指で画面の
 // 真ん中まで動かした時も、マンスリーのいちばん上で見出しの［▾］で開いてキーボードの送りで見出しが画面の真ん中ほどに来た時も。
 // その間に端に触れただけ・払いにならなかった指でも、ページが動かなければそのまま。2回目の払いの初めが縦に寄っていても、払う指に
-// ページがついて動いても。3.5・22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え」）。
+// ページがついて動いても。3.5・22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力をやめた後のフリックでリストが畳まれない）」）。
 // Android（Pixel 7）・PC の［戻る］は今までどおり（打っていても畳む・閉じるかを聞く）。iPhone は Chromium に iPhone の UA（ブラウザの
 // 履歴は1つのまま）、iPad は縦向き（M）・横向き（L）の UA。指は e2e/helpers.ts の
 // edgeFlick（iPhone と同じく 12px で pointer を取り消す合成した指）で、打っている欄の上から始めない高さ（欄の上からはフリックに
@@ -315,8 +315,7 @@ test.describe('■36 iPhone: 打っている間の端からのフリックは入
   })
 })
 
-// ---------- iPad の縦向き（M。リストは画面の下へ並ぶ） ----------
-// ---------- 変換の途中にやめた後に打てなくなる（WebKit の変換を真似る。22. の「段階3の2回目の直し（c36306b）を試した答え」） ----------
+// ---------- 変換の途中にやめた後に打てなくなる（WebKit の変換を真似る。22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」） ----------
 test.describe(
   'iPhone: 変換の途中に端から払って入力をやめた後も、どの欄にも打った字が入る（e2e/webkitIme.ts で WebKit の変換を真似る。Chromium に iPhone の UA）',
   { tag: ['@s'] },
@@ -416,6 +415,144 @@ test.describe(
   },
 )
 
+/** 端からのフリック（後に待たない。変換の終わりを待っている間に、続けてもう一度払う） */
+async function quickFlick(page: Page, side: 'left' | 'right', y: number, x0?: number) {
+  const w = page.viewportSize()?.width ?? 440
+  const from = x0 ?? (side === 'left' ? 3 : w - 3)
+  const dx = side === 'left' ? 160 : -160
+  const points = Array.from({ length: 11 }, (_, i) => ({ x: Math.round(from + (dx * i) / 10), y: y - Math.round((12 * i) / 10) }))
+  await iosCancelledTouch(page, points)
+}
+
+test.describe(
+  'iPhone 440×956: 変換の途中にやめた後の次のフリック・小さな画面を払って閉じる・行の中の直しから離れる（e2e/webkitIme.ts で WebKit の変換を真似る）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+    test('打っていた欄の上の端が見える所の上にはみ出していて、変換の途中に払ってやめ、変換が決まる前（キーボードが遅く決める）にもう一度払ってそのリストを畳む: 畳んだ後にページは動かない（やめた時に測った戻しを後から当てない）', async ({
+      page,
+    }) => {
+      await installWebkitIme(page, { lateMs: 250 })
+      await keepSwipeLog(page)
+      await openLists(page, MONTH, { extra: longFavorites() })
+      await stopScrollAnchoring(page)
+      await openStackedList(page, 'favorite')
+      const input = listInput(page, 'favorite')
+      await input.click()
+      await input.fill(['1行目の書きかけ', '2行目の書きかけ', '3行目の書きかけ', '4行目の書きかけ\n'].join('\n'))
+      await expect(input).toBeFocused()
+      expect(await imeType(page, 'さんぽ')).toBe(true)
+      const lo = await page.getByTestId('top-switcher').evaluate((e) => e.getBoundingClientRect().bottom)
+      const above = Math.round((await rectOf(input)).top - (lo - 30))
+      await page.evaluate((dy) => window.scrollBy({ top: dy, behavior: 'instant' }), above)
+      await pageScrollStill(page)
+      expect((await rectOf(input)).top, '入力欄の上の端は見える所の上の外').toBeLessThan(lo - 20)
+      await quickFlick(page, 'left', 600)
+      await quickFlick(page, 'left', 600)
+      await expectCollapsed(page, 'favorite', true)
+      const y = await scrollY(page)
+      const ys: number[] = []
+      for (let i = 0; i < 12; i++) {
+        await page.waitForTimeout(50)
+        ys.push(await scrollY(page))
+      }
+      await pageScrollStill(page)
+      ys.push(await scrollY(page))
+      expect(
+        Math.max(...ys.map((v) => Math.abs(v - y))),
+        `畳んだ後にページが動いた（px。${ys.map((v) => v - y).join(',')}）`,
+      ).toBeLessThanOrEqual(1)
+      await expect(input).toHaveValue('')
+      expect(await imeStuck(page)).toBe(false)
+      const log = await swipeLogOf(page)
+      expect(log.slice(log.lastIndexOf('"action":"list"'))).not.toContain('type-cancel-keep')
+    })
+
+    for (const list of LIST_NAMES)
+      test(`${list}: 変換の途中に払ってやめ、変換が決まる前に、次の払いを入力欄の上の左の端の幅の中から始める: そのリストを畳み、捨てた字は欄にも書きかけにも戻らない（払う指は mousedown を送らないので、WebKit が戻したフォーカスを人が戻したと見ない）`, async ({
+        page,
+      }) => {
+        await installWebkitIme(page, { lateMs: 250, write: true })
+        await openLists(page, MONTH)
+        await listFold(page, list).tap()
+        await expectCollapsed(page, list, false)
+        await pageScrollStill(page)
+        const input = listInput(page, list)
+        await input.tap()
+        await expect(input).toBeFocused()
+        await fakeKeyboard(page, KEYBOARD.iphone)
+        await pageScrollStill(page)
+        expect(await imeType(page, 'さんぽ')).toBe(true)
+        const box = (await input.boundingBox())!
+        const fy = Math.round(box.y + Math.min(box.height / 2, 14))
+        const hit = await page.evaluate(
+          ({ x, y }) => (document.elementFromPoint(x, y) as HTMLElement | null)?.dataset?.testid ?? null,
+          { x: 40, y: fy },
+        )
+        expect(hit, '次の払いは入力欄の上から').toBe(listTestIds.input(list))
+        await quickFlick(page, 'right', await flickY(page, input))
+        await page.waitForTimeout(10)
+        await quickFlick(page, 'left', fy, 40)
+        await page.waitForTimeout(700)
+        await fakeKeyboard(page, 0)
+        await settled(page)
+        await expectCollapsed(page, list, true)
+        await expect(input).toHaveValue('')
+        expect(await storedDraft(page, list)).toBeNull()
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+    test('登録の画面の件名に変換の途中のまま端から払う: 書きかけを聞かずに捨てて閉じ（■27。変換が終わってから）、何も足さず、その後も Routine の入力欄に打った字が入る', async ({
+      page,
+    }) => {
+      await installWebkitIme(page)
+      await openLists(page, WEEK)
+      await page.getByTestId('cal-add').click()
+      const title = page.getByTestId('item-title')
+      await expect(title).toBeFocused()
+      expect(await imeType(page, 'かいぎ')).toBe(true)
+      await edgeFlick(page, 'right', { y: await flickY(page, title) })
+      await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: '書きかけを捨てますか？' })).toHaveCount(0)
+      expect(await countByTitle(page, 'かいぎ')).toBe(0)
+      expect(await imeStuck(page)).toBe(false)
+      await showList(page, 'routine', 'switch')
+      const input = listInput(page, 'routine')
+      await input.click()
+      await expect(input).toBeFocused()
+      expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+      await imeConfirm(page)
+      await expect(input).toHaveValue('散歩')
+    })
+
+    test('Task List の行の件名をその場で直していて、変換の途中のまま切り替えの列を押す: 変換が終わってから見えている字で保存して閉じ、その後も打った字が入る', async ({
+      page,
+    }) => {
+      await installWebkitIme(page)
+      await openLists(page, WEEK)
+      await openStackedList(page, 'task')
+      await page.getByTestId(listTestIds.rowTitle('task', LIST_IDS.quoteReply)).click()
+      const edit = page.getByTestId(listTestIds.rowEdit('task', LIST_IDS.quoteReply))
+      await expect(edit).toBeFocused()
+      expect(await imeType(page, 'へんしん')).toBe(true)
+      await page.getByTestId('top-jump-calendar').tap()
+      await expect(edit).toHaveCount(0)
+      await expect
+        .poll(() => page.evaluate((id) => window.__ds.getData().items[id]?.title, LIST_IDS.quoteReply))
+        .toBe('見積もりの返事へんしん')
+      expect(await imeStuck(page)).toBe(false)
+      await showList(page, 'routine', 'switch')
+      const input = listInput(page, 'routine')
+      await input.click()
+      expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+      await imeConfirm(page)
+      await expect(input).toHaveValue('散歩')
+    })
+  },
+)
+
+// ---------- iPad の縦向き（M。リストは画面の下へ並ぶ） ----------
 test.describe('■36 iPad の縦向き（820×1180・M。Chromium に iPad の UA）', { tag: ['@s'] }, () => {
   test.use({ userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true })
 
@@ -1080,7 +1217,7 @@ test.describe(
 const bottomOf = (target: Locator) => target.evaluate((e) => e.getBoundingClientRect().bottom)
 
 // ---------- 作者の流れ: 見出しの［▾］で開いたリストに打ち、払ってやめてから、もう一度払う（3.5・22. の「段階3の2回目の答えの結合の版
-// （c36306b）を試した答え」） ----------
+// （c36306b）を試した答え（入力をやめた後のフリックでリストが畳まれない）」） ----------
 
 /**
  * キーボードの高さ（px。iPhone 440×956 は✓の列も入れて 336、iPad の縦向きは 400。iPad にキーボードをつないでいる時は、画面の下に

@@ -15,12 +15,14 @@
 //   Esc と同じく保存せずにやめる。■36。Favorite の 0.6秒の自動保存で保存した分は、Esc と同じく残る）。やめた・終えた後に来た入力の字
 //   （外れた欄へブラウザが変換の途中の字を決めて書いた物）は入れない（保存も、自動保存も、閉じる時の保存もしない）。変換の途中に
 //   フリックでやめる時は、先に欄から外し、変換が終わってから欄を閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に
-//   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）
+//   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。変換の途中に外を押して欄から離れた時も、
+//   欄は変換が終わるまで残し、終わってから見えている字で保存して閉じる（待っている間に WebKit が変換を決めるために戻したフォーカスは、
+//   またすぐ外す。人が欄を押して戻った時は、閉じずに続けて直す）
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
-import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
 import { useMediaQuery } from '../../../ui/hooks'
 import { registerFieldCancel } from './fieldCancel'
 
@@ -50,6 +52,7 @@ export interface InlineEdit {
     onChange: (e: ChangeEvent<Field>) => void
     onKeyDown: (e: KeyboardEvent<Field>) => void
     onBlur: () => void
+    onFocus: () => void
   }
 }
 
@@ -62,7 +65,7 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
   latest.current = { value, onSave, text, editing }
   const registryKey = useRef(Symbol('inline-edit'))
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  /** 変換の途中にフリックでやめて、変換が終わってから欄を閉じるのを待っている間（待つのをやめる関数） */
+  /** 変換の途中にフリックでやめた・欄から離れた後、変換が終わってから欄を閉じるのを待っている間（待つのをやめる関数） */
   const closing = useRef<(() => void) | null>(null)
 
   /** 打っている字を保存する（空・空白だけ・同じ値は書かない）。保存した・書かなくてよかった時 true、空で戻した時 false */
@@ -186,7 +189,34 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
       e.preventDefault()
       finish()
     },
-    onBlur: finish,
+    onBlur: () => {
+      const el = field.current
+      // 変換の途中に欄から離れた（iPhone・iPad の WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから保存して閉じる
+      if (el && latest.current.editing && isComposingIn(el)) {
+        closing.current?.()
+        closing.current = afterCompositionEnd(el, () => {
+          closing.current = null
+          flushSync(finish)
+        })
+        return
+      }
+      if (closing.current) return
+      finish()
+    },
+    onFocus: () => {
+      const el = field.current
+      if (!closing.current || !el) return
+      // 待っている間に、WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+      if (refocusedToConfirm(el)) {
+        el.blur()
+        return
+      }
+      // 人が欄を押して戻った（離れた後の待ち）: 閉じるのをやめて、続けて直す
+      if (latest.current.editing) {
+        closing.current()
+        closing.current = null
+      }
+    },
   }
 
   return { editing, start, cancel, inputProps }

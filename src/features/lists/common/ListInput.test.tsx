@@ -517,8 +517,10 @@ describe('S3 ■34 打ちかけを捨てる（discardListDraft。作者「打ち
     typeText(input, 'すとれっち')
     pressAdd(add)
     act(() => discardListDraft('routine'))
-    // 人が欄を押して戻る（押さずに来たフォーカスは、WebKit がキーボードで変換を決めるために戻した物: src/ui/compositionEnd.ts）
+    // 人が欄を押して戻る（押して離した後の mousedown が来ずに来たフォーカスは、WebKit がキーボードで変換を決めるために戻した物:
+    // src/ui/compositionEnd.ts）
     fireEvent.pointerDown(input)
+    fireEvent.mouseDown(input)
     input.focus()
     typeText(input, 'ごみだし')
     advance(COMMIT_WAIT_MS * 3)
@@ -538,7 +540,7 @@ describe('S3 ■34 打ちかけを捨てる（discardListDraft。作者「打ち
   })
 })
 
-describe('変換の途中に打ちかけを捨てた後、変換の終わりを待っている間（docs/SPEC.md の 22. の「段階3の2回目の直し（c36306b）を試した答え」）', () => {
+describe('変換の途中に打ちかけを捨てた後、変換の終わりを待っている間（docs/SPEC.md の 22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）', () => {
   it('入力欄が外れた時は、待つのをやめる（外れた欄を後から空にしない）', async () => {
     const real = compositionEnd.afterCompositionEnd
     const stops: ReturnType<typeof vi.fn>[] = []

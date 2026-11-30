@@ -8,14 +8,17 @@
 // - 出している間は、Esc と同じやめ方を欄に届ける（common/fieldCancel。L の行の依頼者を直している間の、iPhone・iPad の端からの
 //   フリックは、決めずにやめる。■36。入力欄の下のチップの欄は、入力欄の打ちかけと一緒に捨てる: src/features/top/typingCancel.ts）。
 //   変換の途中にやめる時は、先に欄から外し、変換が終わってから閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に欄を
-//   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）
+//   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。変換の途中に外を押して離れた時・候補を選んだ時も、
+//   欄は変換が終わるまで残し、終わってから決める（離れた時は見えている字・選んだ時はその名前。待っている間に WebKit が変換を決めるために
+//   戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて打てる）
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
 import { requesterCandidates } from '../../../domain/requesters'
 import { LIMITS } from '../../../domain/types'
 import { useData } from '../../../store/appStore'
-import { afterCompositionEnd, isComposingIn } from '../../../ui/compositionEnd'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { optionId, OptionList } from '../../item/fields/OptionList'
 import { registerFieldCancel } from '../common/fieldCancel'
 
@@ -49,8 +52,10 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
   const ref = useRef<HTMLInputElement>(null)
   /** 決めた・やめた後（続く blur で2回決めない） */
   const finished = useRef(false)
-  /** 変換の途中にやめて、変換が終わってから閉じるのを待っている間（待つのをやめる関数） */
+  /** 変換の途中にやめた・離れた・候補を選んだ後、変換が終わってから閉じる・決めるのを待っている間（待つのをやめる関数） */
   const closing = useRef<(() => void) | null>(null)
+  /** 変換の途中に候補を選んで、欄から外している間（続く blur では決めない） */
+  const picking = useRef(false)
   const listId = useId()
   const items = useData().items
   const candidates = useMemo(() => {
@@ -154,7 +159,35 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
           setActive(-1)
         }}
         onClick={() => setOpen(true)}
-        onBlur={() => commit(ref.current?.value ?? text, 'blur')}
+        onBlur={() => {
+          if (picking.current) return
+          const el = ref.current
+          // 変換の途中に離れた（iPhone・iPad の WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから見えている字で決める
+          if (el && !finished.current && isComposingIn(el)) {
+            closing.current?.()
+            closing.current = afterCompositionEnd(el, () => {
+              closing.current = null
+              flushSync(() => commit(ref.current?.value ?? el.value, 'blur'))
+            })
+            return
+          }
+          if (closing.current) return
+          commit(ref.current?.value ?? text, 'blur')
+        }}
+        onFocus={() => {
+          const el = ref.current
+          if (!closing.current || !el) return
+          // 待っている間に、WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+          if (refocusedToConfirm(el)) {
+            el.blur()
+            return
+          }
+          // 人が欄を押して戻った（離れた後の待ち）: 決めずに、続けて打てる
+          if (!finished.current && !picking.current) {
+            closing.current()
+            closing.current = null
+          }
+        }}
         onKeyDown={onKeyDown}
         data-testid={testId}
       />
@@ -166,7 +199,26 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
           options={candidates}
           selected={null}
           active={active}
-          onPick={(name) => commit(name, 'pick')}
+          onPick={(name) => {
+            const el = ref.current
+            // iPhone・iPad で変換の途中（候補の一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では決めない）、まだ変換中なら
+            // 変換が終わってからその名前で決める（Android・PC は今までどおりすぐ）
+            if (el && !finished.current && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+              picking.current = true
+              el.blur()
+              if (isComposingIn(el)) {
+                closing.current?.()
+                closing.current = afterCompositionEnd(el, () => {
+                  closing.current = null
+                  picking.current = false
+                  flushSync(() => commit(name, 'pick'))
+                })
+                return
+              }
+              picking.current = false
+            }
+            commit(name, 'pick')
+          }}
           onClose={() => {
             setOpen(false)
             setActive(-1)

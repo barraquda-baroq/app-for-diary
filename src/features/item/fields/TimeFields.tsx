@@ -6,12 +6,18 @@
 // 押せなくする所（disabledNote）は包む画面が決める。
 // 打った字は、欄を離れた時・Enter で決める。Ctrl+Enter・⌘+Enter（登録）の時も先に決めてから包む所へ渡す（登録の前に打った時刻を入れる）。
 // Tab で離れる時は、フォーカスが移る前に決める（開始を打って Tab を押すと、押せるようになった終了へ移る。12.2 の Tab の順）。
-// 欄を離れずに閉じた時（Esc・「戻る」）と、画面を閉じる・裏に回る時も、読める字なら決める（詳細の画面で打ちかけの時刻を失わない）
+// 欄を離れずに閉じた時（Esc・「戻る」）と、画面を閉じる・裏に回る時も、読める字なら決める（詳細の画面で打ちかけの時刻を失わない）。
+// 日本語のキーボードで打った数字が変換の途中（下線の付いたまま）に欄を離れた・一覧から選んだ時は、変換が終わってから決める（9:30 の形に
+// 書き替える・選んだ時刻にする。iPhone・iPad の WebKit は離れた後に変換を決める。その前に欄の字を書き替えると、その後はどの欄に打っても
+// 字が入らなくなる。src/ui/compositionEnd.ts。一覧から選んだ時は欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスは、
+// またすぐ外す。人が欄を押して戻った時は、決めずに続けて打てる）
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { displayHm } from '../../../domain/dates'
 import { parseTime, timeListAnchor, timeOptions } from '../../../domain/itemInput'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { ClockIcon } from '../../../ui/icons'
 import { cls } from '../../calendar/common/parts/itemLook'
 import { testIds } from '../../calendar/common/testIds'
@@ -100,7 +106,9 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   }, [disabled])
   const anchorValue = useMemo(() => timeListAnchor(which, value, startTime), [which, value, startTime])
 
+  /** 打った字を決める（読めない字は元の値に戻す）。描いた時の字ではなく今の字（変換が終わるのを待った後にも呼ぶ） */
   const commitText = () => {
+    const { text, value, onCommit } = pending.current
     const parsed = parseTime(text, which)
     if (parsed === undefined) {
       setText(shown(value))
@@ -115,12 +123,47 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
     setText(shown(parsed))
     onCommit(parsed)
   }
-  const pick = (v: string) => {
+  const pickNow = (v: string) => {
     setOpen(false)
     setActive(-1)
     onUnreadable(false)
     setText(shown(v))
-    if (v !== value) onCommit(v)
+    if (v !== pending.current.value) pending.current.onCommit(v)
+  }
+  /** 変換の途中に離れた・一覧から選んだ後、変換が終わってから決めるのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      closing.current?.()
+      closing.current = null
+    },
+    [],
+  )
+  /** 変換の終わりを待ってから run（変換中でなければすぐ） */
+  const afterComposing = (el: HTMLInputElement, run: () => void) => {
+    closing.current?.()
+    closing.current = afterCompositionEnd(el, () => {
+      closing.current = null
+      flushSync(run)
+    })
+  }
+  const pick = (v: string) => {
+    const el = ref.current
+    // iPhone・iPad で変換の途中（一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では決めない）、まだ変換中なら変換が終わって
+    // から選んだ時刻にする（Android・PC は今までどおりすぐ。Chromium は字を書き替えると変換をやめる）
+    if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+      if (document.activeElement === el) {
+        committedOnTab.current = true
+        el.blur()
+      }
+      if (isComposingIn(el)) {
+        setOpen(false)
+        setActive(-1)
+        afterComposing(el, () => pickNow(v))
+        return
+      }
+    }
+    pickNow(v)
   }
   const openList = () => {
     if (disabled) return
@@ -193,11 +236,25 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
           setActive(-1)
         }}
         onClick={openList}
+        onFocus={() => {
+          const el = ref.current
+          if (!closing.current || !el) return
+          // 待っている間に、WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+          if (refocusedToConfirm(el)) {
+            committedOnTab.current = true
+            el.blur()
+            return
+          }
+          // 人が欄を押して戻った: 決めずに、続けて打てる（次に離れた時に決める）
+          closing.current()
+          closing.current = null
+        }}
         onBlur={() => {
           setOpen(false)
           setActive(-1)
           if (committedOnTab.current) committedOnTab.current = false
-          else commitText()
+          else if (ref.current && isComposingIn(ref.current)) afterComposing(ref.current, commitText)
+          else if (!closing.current) commitText()
         }}
         onKeyDown={onKeyDown}
         data-testid={TEST_ID[which]}

@@ -110,6 +110,8 @@ export function RegisterSheet({ init, onClose, from }: RegisterSheetProps) {
 
   /** ［登録］・Ctrl/⌘+Enter。件名が空の間は何もしない */
   const submit = () => {
+    // もう閉じている（iPhone・iPad で変換の途中に押した時は、変換が終わるまで閉じるのを待つ。その間にもう一度押しても足さない）
+    if (leaving.current) return
     const f = current.current
     if (f.title.trim() === '') return
     const r = editTimes(f, {})

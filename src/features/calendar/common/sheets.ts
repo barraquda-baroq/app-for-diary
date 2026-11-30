@@ -8,9 +8,14 @@
 // 開いた登録・詳細）と src/features/lists/ListSheetHost.tsx（リストから開いた物: Task List の「タスク」の詳細・Routine List と
 // Favorite List の［詳しく］のパネル・Favorite List の［予定にする］の登録。docs/SPEC.md の 3.1・3.6・12.2・12.3）。
 // リストから開く物も、開け閉めと履歴はカレンダーから開く物と同じ（iPhone・iPad はアプリの中の行き先の並びに積むだけ。開発）
+// iPhone・iPad で、中の欄が日本語の変換の途中に閉じる時（［×］・背景・［登録］・削除など）は、先に欄から外し、変換が終わってから閉じる
+// （WebKit は外した後に変換を決める。その前に欄を外すと、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。端からの
+// フリックで閉じる時は src/history/singleEntryHistory.ts が同じく待つ）
 import { useContext, useMemo } from 'react'
 import { UNSAFE_DataRouterContext, useNavigate, type Location } from 'react-router-dom'
 import type { ID } from '../../../domain/types'
+import { deferUntilCompositionEnd } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import type { RegisterInit, SheetLocationState, SheetState } from './types'
 
 /**
@@ -119,8 +124,20 @@ function open(navigate: ReturnType<typeof useNavigate>, location: Location, shee
 export function useItemSheets(): ItemSheets {
   const navigate = useNavigate()
   const current = useCurrentLocation()
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    const closeNow = () => {
+      const location = current()
+      if (!sheetOf(location.state)) return
+      if (popping && popping.key === location.key && Date.now() - popping.at < POP_GUARD_MS) return
+      if (location.key !== 'default') {
+        popping = { key: location.key, at: Date.now() }
+        void navigate(-1)
+      } else {
+        // 戻る物が無い（この行き先を小さな画面の印付きで開いた）時は、印を外して置き換える
+        void navigate(location.pathname, { replace: true, state: withoutSheet(location.state) })
+      }
+    }
+    return {
       openRegister: (init, opts) =>
         open(navigate, current(), opts?.from ? { kind: 'register', init, from: opts.from } : { kind: 'register', init }),
       openDetail: (id) => open(navigate, current(), { kind: 'detail', id }),
@@ -128,18 +145,13 @@ export function useItemSheets(): ItemSheets {
       openRoutineDetail: (id) => open(navigate, current(), { kind: 'routine', id }),
       openFavoriteDetail: (id) => open(navigate, current(), { kind: 'favorite', id }),
       closeSheet: () => {
-        const location = current()
-        if (!sheetOf(location.state)) return
-        if (popping && popping.key === location.key && Date.now() - popping.at < POP_GUARD_MS) return
-        if (location.key !== 'default') {
-          popping = { key: location.key, at: Date.now() }
-          void navigate(-1)
-        } else {
-          // 戻る物が無い（この行き先を小さな画面の印付きで開いた）時は、印を外して置き換える
-          void navigate(location.pathname, { replace: true, state: withoutSheet(location.state) })
+        // iPhone・iPad で変換の途中: 先に欄から外し、変換が終わってから閉じる（待っている間に閉じた・移った時は何もしない）
+        if (currentPopSource() === 'edge-flick') {
+          const key = current().key
+          if (deferUntilCompositionEnd(() => current().key === key && closeNow())) return
         }
+        closeNow()
       },
-    }),
-    [navigate, current],
-  )
+    }
+  }, [navigate, current])
 }

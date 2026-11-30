@@ -121,6 +121,12 @@ export interface HistoryHandlers {
    */
   flickDiscard?: () => void
   /**
+   * iPhone・iPad の端からのフリックで小さな画面から1つ戻る前: 変換中の欄があれば先に欄から外し、変換が終わってから go を呼ぶ（true。
+   * 戻るのは go の中。src/ui/compositionEnd.ts の deferUntilCompositionEnd を src/App.tsx が置き、src/history/singleEntryHistory.ts が
+   * 呼ぶ）。無ければ false（すぐ戻る）。Android・PC の OS の戻るは呼ばない
+   */
+  holdBack?: (go: () => void) => boolean
+  /**
    * S・M のカレンダーの画面で、見ている所が開いているリストか（docs/SPEC.md の 3.1・■34。src/features/top/listBack.ts の
    * listOpenNow を src/App.tsx が置く）。true の時の「戻る」（iPhone・iPad は左右どちらのフリックも）は closeList
    */

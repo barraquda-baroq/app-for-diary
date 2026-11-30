@@ -1,10 +1,12 @@
-// 文字を打つ欄の変換（IME。日本語の変換など）が終わるのを待つ（docs/SPEC.md の 3.1・12.1・22. の「段階3の2回目の直し（c36306b）を
-// 試した答え（入力のキャンセルの後に打てなくなる）」）。iPhone・iPad の WebKit は、ページが欄からフォーカスを外しても変換を終えず、
+// 文字を打つ欄の変換（IME。日本語の変換など）が終わるのを待つ（docs/SPEC.md の 3.1・12.1・12.2・22. の「段階3の2回目の答えの結合の版
+// （c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。iPhone・iPad の WebKit は、ページが欄からフォーカスを外しても変換を終えず、
 // 外れた後にキーボードが変換中の字を決めて欄へ書く（compositionend。決めるのは、外れた欄にまだ変換中の字が残っている時）。それより
-// 先にページが欄を空にする・欄を外すと、WebKit の中の「変換中の字」は消えた字を指したまま残り、その後はどの欄に打っても字が入らなく
-// なる（キーボードは出て、変換の候補も出るのに。アプリを閉じて開き直すまで）。打ちかけを捨てる所（端からのフリックで入力をやめる・
-// ■34 で畳む時に打ちかけを捨てる・変換の途中のすばやく足すを外を押して閉じる）は、先に欄からフォーカスを外し、変換が終わってから
-// 欄を空にする・閉じる（afterCompositionEnd）。
+// 先にページが欄を空にする・欄を外す・欄の字を書き替えると、WebKit の中の「変換中の字」は消えた字を指したまま残り、その後はどの欄に
+// 打っても字が入らなくなる（キーボードは出て、変換の候補も出るのに。アプリを閉じて開き直すまで）。打ちかけを捨てる所（端からのフリックで
+// 入力をやめる・■34 で畳む時に打ちかけを捨てる・変換の途中のすばやく足すを外を押して閉じる）と、変換の途中に欄から離れた・一覧から
+// 選んだ時に欄を閉じる・字を書き替える所（行の中の直し・Task List の［依頼者］の欄・時刻の欄・依頼者の候補）、小さな画面（登録・
+// 詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］など。deferUntilCompositionEnd）は、先に欄からフォーカスを外し、
+// 変換が終わってから欄を空にする・閉じる・書き替える（afterCompositionEnd）。
 // - 変換中かは、document の捕まえる段で compositionstart・compositionupdate から compositionend までを見る（isComposingIn。変換は
 //   1つずつなので、変換中の欄は1つ。フォーカスが動いても変換中のまま。compositionend は、どこへ来ても変換を終える: WebKit は
 //   フォーカスのある所へ送る。compositionend が来ない欄は、変換中のまま残る: 待つ長さの上限で終わったとみなす）
@@ -16,7 +18,9 @@
 //   selectComposition・FrameSelection の setFocusedElementIfNeeded。決めた字はその後に書く）。待っている欄へ、待ち始めた後に人が
 //   その欄を押さず・キーも打たずにフォーカスが来た時は、このフォーカス（refocusedToConfirm）: 変換はこれで終わるとみなし（その後の
 //   0ms に呼ぶ）、受け取った所は人が戻ったとは扱わず、フォーカスをまた外す（キーボードを開き直さない。外すと WebKit は決めた字を
-//   書かず、compositionend も送らない）
+//   書かず、compositionend も送らない）。人が押したとみるのは mousedown（iPhone・iPad は、指で押して離した時だけ、離した後に送る。
+//   欄へのフォーカスはその中で来る）とキーだけ: 指を置いた時の pointerdown・touchstart は数えない（次の払う指が欄の上から始まっても、
+//   払う指は mousedown を送らず、欄にフォーカスもしない）
 
 /** 変換の終わりを待つ長さの上限（ms。来なければ、これで呼ぶ。打ちかけを捨てた後に決まった字を入れない長さと同じ） */
 export const COMPOSITION_END_WAIT_MS = 300
@@ -71,11 +75,15 @@ function watch(): void {
     },
     opts,
   )
-  const press = (e: Event) => {
-    inputs++
-    lastInput = { key: false, target: e.target }
-  }
-  for (const type of ['pointerdown', 'touchstart', 'mousedown']) document.addEventListener(type, press, opts)
+  // 押して離した指（iPhone・iPad は離した後に送る。払った指・スクロールした指には来ない）・マウス
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      inputs++
+      lastInput = { key: false, target: e.target }
+    },
+    opts,
+  )
   document.addEventListener(
     'keydown',
     (e) => {
@@ -157,4 +165,32 @@ export function afterCompositionEnd(
     finish()
   }, maxMs)
   return stop
+}
+
+/** 変換が終わるのを待って閉じようとしている所（1つだけ。その間に来た閉じる物は、これと同じ物として受け取る） */
+let deferred: Element | null = null
+
+/**
+ * 小さな画面を閉じる前（iPhone・iPad の端からのフリックで1つ戻る・［×］・背景・［登録］など）: 変換中の欄があれば、先に欄から外し
+ * （キーボードを閉じる）、変換が終わってから run を1回だけ呼ぶ（true。その間に WebKit が変換を決めるために戻したフォーカスは、また
+ * すぐ外す。もう待っている時に来た物も true にして呼ばない: 閉じるのは待っている物が済ませる）。変換中の欄が無い・外した時に変換が
+ * 終わった（Chromium）時は何もしない（false。呼んだ側がすぐ run する）
+ */
+export function deferUntilCompositionEnd(run: () => void): boolean {
+  if (deferred) return true
+  const el = composing
+  if (!(el instanceof HTMLElement) || !el.isConnected) return false
+  if (document.activeElement === el) el.blur()
+  if (!isComposingIn(el)) return false
+  const refocus = () => {
+    if (refocusedToConfirm(el)) el.blur()
+  }
+  el.addEventListener('focus', refocus)
+  deferred = el
+  afterCompositionEnd(el, () => {
+    el.removeEventListener('focus', refocus)
+    deferred = null
+    run()
+  })
+  return true
 }

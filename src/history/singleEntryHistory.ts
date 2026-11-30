@@ -12,7 +12,8 @@
 //   AppHistory の土台と同じ）
 // - 画面の端からのフリック（flick。-1 = 左の端から右へ＝戻る、1 = 右の端から左へ＝進む）は popRules.ts の decidePop の通り:
 //   カレンダーではモードを1つ回し（handlers.ring）、登録・詳細の画面・ほかの画面では1つ戻る（登録の画面は、書きかけでも聞かずに捨てる:
-//   戻る前に handlers.flickDiscard。■27）。確かめのダイアログが出ていればそれだけを閉じ（handlers.consumePop）、ドラッグの途中と
+//   戻る前に handlers.flickDiscard。■27。変換の途中の欄があれば、先に欄から外し、変換が終わってから戻る: handlers.holdBack。iPhone・
+//   iPad の WebKit は外した後に変換を決める）。確かめのダイアログが出ていればそれだけを閉じ（handlers.consumePop）、ドラッグの途中と
 //   ログインの画面では何もしない。S・M で開いているリストを見ている時のカレンダーでは、左右どちらでもそのリストを畳む
 //   （handlers.closeList。並びは動かさない。■34）
 // - 読み込み直す・裏で閉じられて開き直す（WebKit がページを捨てた時）時のために、今の物の下の行き先を履歴の state（ds1.below）に置く
@@ -595,11 +596,26 @@ export class SingleEntryHistory implements DsHistory {
         if (!this.handlers.ring) return 'nothing'
         this.handlers.ring(action.dir)
         return action.dir === 1 ? 'ring+1' : 'ring-1'
-      case 'back-one':
-        // 登録の画面: 書きかけでも確かめずに捨てて閉じる（■27）。ルーターに渡す前に、閉じてよいと知らせる
-        if (screen === 'register') this.handlers.flickDiscard?.()
-        this.backOne()
-        return screen === 'register' ? 'discard' : screen === 'detail' ? 'close' : 'back'
+      case 'back-one': {
+        const done = screen === 'register' ? 'discard' : screen === 'detail' ? 'close' : 'back'
+        const key = location.key
+        // 登録の画面: 書きかけでも確かめずに捨てて閉じる（■27）。ルーターに渡す前に、閉じてよいと知らせる。待った後は、その間に
+        // ほかの所で閉じた・移った時（今いる所が替わった）は何もしない
+        const go = () => {
+          if (this.disposed || this.location.key !== key) return
+          if (screen === 'register') this.handlers.flickDiscard?.()
+          this.backOne()
+        }
+        // 変換の途中の欄がある（iPhone・iPad の WebKit は外した後に変換を決める）: 先に欄から外し、変換が終わってから戻る（記録の
+        // 名前は -wait、戻った時に flick-late）
+        const held = this.handlers.holdBack?.(() => {
+          go()
+          swipeLog('flick-late', { action: done })
+        })
+        if (held) return `${done}-wait`
+        go()
+        return done
+      }
       case 'close-list':
         // S・M で見ている開いたリストを、左右どちらでもその場で畳む（打ちかけは捨てる。■34）。アプリの中の並びも動かさない
         this.handlers.closeList?.()

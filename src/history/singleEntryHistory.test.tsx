@@ -272,6 +272,64 @@ describe('iPhone・iPad の1つの履歴の形（SingleEntryHistory）', () => {
       }
     })
 
+    it('登録・詳細の画面で変換の途中（holdBack が true: 先に欄から外し、変換が終わってから go を呼ぶ）: 戻るのは go を呼んだ時（登録の画面は、その時に flickDiscard を呼んでから）。待っている間にもう一度払っても、1つだけ戻る', async () => {
+      for (const [state, done] of [
+        [register, ['discard', 'pop -1']],
+        [detail, ['pop -1']],
+      ] as const) {
+        const held: (() => void)[] = []
+        const holdBack = vi.fn((go: () => void) => {
+          held.push(go)
+          return true
+        })
+        const s = setup('#/week/2026-11-08', { handlers: { holdBack } })
+        s.h.push(loc('/week/2026-11-08', state))
+        s.h.flick(-1)
+        await settle(s)
+        expect(s.order).toEqual([])
+        expect(sheetOf(s.h.location.state)).not.toBeNull()
+        s.h.flick(1)
+        await settle(s)
+        expect(held).toHaveLength(2)
+        held[0]()
+        await settle(s)
+        expect(s.order).toEqual(done)
+        expect(sheetOf(s.h.location.state)).toBeNull()
+        held[1]()
+        await settle(s)
+        expect(s.order).toEqual(done)
+        expect(s.h.location.pathname).toBe('/week/2026-11-08')
+        expect(s.ring).not.toHaveBeenCalled()
+        expectSingle(s)
+      }
+    })
+
+    it('holdBack の go を呼ぶ前に、ほかの所で閉じた（行き先が替わった）時は、go は何もしない。holdBack が false（変換の途中の欄が無い）の時は、今までどおりその場で戻る', async () => {
+      const held: (() => void)[] = []
+      const s = setup('#/week/2026-11-08', {
+        handlers: {
+          holdBack: (go) => {
+            held.push(go)
+            return true
+          },
+        },
+      })
+      s.h.push(loc('/week/2026-11-08', detail))
+      s.h.flick(-1)
+      s.h.go(-1)
+      await settle(s)
+      expect(s.order).toEqual(['pop -1'])
+      held[0]()
+      await settle(s)
+      expect(s.order).toEqual(['pop -1'])
+      const t = setup('#/week/2026-11-08', { handlers: { holdBack: () => false } })
+      t.h.push(loc('/week/2026-11-08', register))
+      t.h.flick(-1)
+      expect(t.order).toEqual(['discard'])
+      await settle(t)
+      expect(t.order).toEqual(['discard', 'pop -1'])
+    })
+
     it('詳細の画面・ほかの画面（設定・MIM）: 左右どちらでも1つ戻る（詳細は閉じる・設定と MIM はカレンダーの方へ）', async () => {
       for (const [path, state] of [
         ['/week/2026-11-08', detail],

@@ -1,9 +1,10 @@
-// 変換の終わりを待つ（src/ui/compositionEnd.ts。docs/SPEC.md の 22. の「段階3の2回目の直し（c36306b）を試した答え（入力のキャンセルの
-// 後に打てなくなる）」）: 変換は1つずつ、compositionend はどこへ来ても変換を終える、WebKit が変換を決める時に戻したフォーカスと人が
-// 戻したフォーカスを見分ける、終わりが来ない時は上限で終わったとみなす
+// 変換の終わりを待つ（src/ui/compositionEnd.ts。docs/SPEC.md の 22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力の
+// キャンセルの後に打てなくなる）」）: 変換は1つずつ、compositionend はどこへ来ても変換を終える、WebKit が変換を決める時に戻したフォーカスと
+// 人が戻したフォーカスを見分ける（人が押したとみるのは mousedown とキーだけ）、終わりが来ない時は上限で終わったとみなす、小さな画面を
+// 閉じる前に変換の終わりを待つ（deferUntilCompositionEnd）
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as compositionEnd from './compositionEnd'
-import { afterCompositionEnd, COMPOSITION_END_WAIT_MS, isComposingIn } from './compositionEnd'
+import { afterCompositionEnd, COMPOSITION_END_WAIT_MS, deferUntilCompositionEnd, isComposingIn } from './compositionEnd'
 
 const { refocusedToConfirm } = compositionEnd as typeof compositionEnd & {
   refocusedToConfirm?: (el: Element | null | undefined) => boolean
@@ -84,9 +85,10 @@ describe('afterCompositionEnd', () => {
   })
 
   it.each([
-    ['その欄を押した（pointerdown）', () => a.dispatchEvent(new Event('pointerdown', { bubbles: true }))],
-    ['その欄を指で押した（touchstart）', () => a.dispatchEvent(new Event('touchstart', { bubbles: true }))],
-    ['その欄をマウスで押した（mousedown）', () => a.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))],
+    [
+      'その欄を押して離した（mousedown。iPhone・iPad は離した後に送る）',
+      () => a.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+    ],
     ['キーを打った（Tab）', () => button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))],
   ])('待ち始めた後に人が%s後のフォーカスは、WebKit のではない（false。待ち続ける）', (_, act) => {
     start(a)
@@ -105,11 +107,31 @@ describe('afterCompositionEnd', () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['pointerdown', () => a.dispatchEvent(new Event('pointerdown', { bubbles: true }))],
+    ['touchstart', () => a.dispatchEvent(new Event('touchstart', { bubbles: true }))],
+  ])(
+    '待ち始めた後に指がその欄の上に置かれただけ（%s。払う・スクロールする指は mousedown を送らない）のフォーカスは、WebKit の（true）',
+    (_, act) => {
+      start(a)
+      button.focus()
+      const run = vi.fn()
+      afterCompositionEnd(a, run)
+      act()
+      let during: boolean | undefined
+      a.addEventListener('focus', () => (during = refocusedToConfirm?.(a)), { once: true })
+      a.focus()
+      expect(during).toBe(true)
+      vi.advanceTimersByTime(0)
+      expect(run).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('ほかの欄を押した後にこの欄へ来たフォーカスは、人が戻したのではない（WebKit の）', () => {
     start(a)
     button.focus()
     afterCompositionEnd(a, vi.fn())
-    b.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     let during: boolean | undefined
     a.addEventListener('focus', () => (during = refocusedToConfirm?.(a)), { once: true })
     a.focus()
@@ -122,5 +144,45 @@ describe('afterCompositionEnd', () => {
     a.addEventListener('focus', () => (during = refocusedToConfirm?.(a)), { once: true })
     a.focus()
     expect(during).toBe(false)
+  })
+})
+
+describe('deferUntilCompositionEnd（小さな画面を閉じる前）', () => {
+  it('変換中の欄が無い時は何もしない（false。呼んだ側がすぐ閉じる）', () => {
+    const run = vi.fn()
+    expect(deferUntilCompositionEnd(run)).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('外した時に変換が終わった（Chromium）時も false', () => {
+    a.focus()
+    start(a)
+    a.addEventListener('blur', () => end(a), { once: true })
+    const run = vi.fn()
+    expect(deferUntilCompositionEnd(run)).toBe(false)
+    expect(document.activeElement).not.toBe(a)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('変換中（WebKit）: 先に欄から外し（true）、変換が終わった後の 0ms に1回だけ呼ぶ。待っている間に来た物も true にして呼ばない。WebKit が戻したフォーカスはまたすぐ外す', () => {
+    a.focus()
+    start(a)
+    const run = vi.fn()
+    const again = vi.fn()
+    expect(deferUntilCompositionEnd(run)).toBe(true)
+    expect(document.activeElement).not.toBe(a)
+    expect(deferUntilCompositionEnd(again)).toBe(true)
+    a.focus()
+    expect(document.activeElement).not.toBe(a)
+    vi.advanceTimersByTime(0)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(again).not.toHaveBeenCalled()
+    // 済んだ後は、また待てる
+    b.focus()
+    start(b)
+    const next = vi.fn()
+    expect(deferUntilCompositionEnd(next)).toBe(true)
+    vi.advanceTimersByTime(COMPOSITION_END_WAIT_MS)
+    expect(next).toHaveBeenCalledTimes(1)
   })
 })

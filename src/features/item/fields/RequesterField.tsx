@@ -3,11 +3,17 @@
 // 出し、打った字で前方一致に絞る（D49・AMB-ITEMS-28。src/domain/requesters.ts）。↑↓・押す・Enter で選ぶ。Esc は候補だけを閉じる。
 // - 登録の画面（autosave なし）: 打つたびに onChange
 // - 詳細の画面（autosave）: 0.6秒止まった時・離れた時・候補を選んだ時に onChange（保存。fields/useAutosave.ts）
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+// 日本語の変換の途中（下線の付いたかなのまま）に候補を選んだ時は、先に欄から外し、変換が終わってからその名前にする（iPhone・iPad の
+// WebKit は外した後に変換を決める。その前に欄の字を書き替えると、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。
+// 待っている間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す）
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
 import { requesterCandidates } from '../../../domain/requesters'
 import { LIMITS } from '../../../domain/types'
 import { useData } from '../../../store/appStore'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { testIds } from '../../calendar/common/testIds'
 import { optionId, OptionList } from './OptionList'
 import { sameTrimmed, useAutosave } from './useAutosave'
@@ -47,10 +53,39 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
     setOpen(false)
     setActive(-1)
   }
-  const pick = (name: string) => {
+  const pickNow = (name: string) => {
     set(name)
     if (autosave) auto.flush()
     close()
+  }
+  /** 変換の途中に候補を選んで、変換が終わるのを待っている間（待つのをやめる関数。続く blur では保存しない） */
+  const picking = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      picking.current?.()
+      picking.current = null
+    },
+    [],
+  )
+  const pick = (name: string) => {
+    const el = ref.current
+    // iPhone・iPad で変換の途中（候補の一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では保存しない）、まだ変換中なら変換が
+    // 終わってからその名前にする（Android・PC は今までどおりすぐ）
+    if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+      picking.current?.()
+      picking.current = () => {}
+      el.blur()
+      close()
+      if (isComposingIn(el)) {
+        picking.current = afterCompositionEnd(el, () => {
+          picking.current = null
+          flushSync(() => pickNow(name))
+        })
+        return
+      }
+      picking.current = null
+    }
+    pickNow(name)
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -90,7 +125,14 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
         aria-activedescendant={shown && active >= 0 ? optionId(listId, active) : undefined}
         autoComplete="off"
         enterKeyHint="done"
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          // 候補を選んで待っている間に、WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+          if (picking.current && refocusedToConfirm(ref.current)) {
+            ref.current?.blur()
+            return
+          }
+          setOpen(true)
+        }}
         onClick={() => setOpen(true)}
         onChange={(e) => {
           set(limitChars(e.target.value, LIMITS.requester))
@@ -99,7 +141,7 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
         }}
         onBlur={() => {
           close()
-          if (autosave) auto.commit()
+          if (autosave && !picking.current) auto.commit()
         }}
         onKeyDown={onKeyDown}
         {...(autosave ? auto.composition : {})}

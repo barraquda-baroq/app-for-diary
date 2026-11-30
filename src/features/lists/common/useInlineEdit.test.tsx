@@ -127,7 +127,7 @@ describe('S3 その場で直す（P3・開発）', () => {
   })
 })
 
-describe('変換の途中に端からのフリックでやめた後（docs/SPEC.md の 22. の「段階3の2回目の直し（c36306b）を試した答え」）', () => {
+describe('変換の途中に端からのフリックでやめた後（docs/SPEC.md の 22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）', () => {
   /** 直すのを始めるボタンが、直している間も出ている行 */
   function RowWithStart(props: InlineEditOptions) {
     const edit = useInlineEdit(props)

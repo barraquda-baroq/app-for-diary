@@ -1,5 +1,5 @@
-// 打っている間の端からのフリック（docs/SPEC.md の 3.1・12.1・22. の ■36）で、日本語の変換の途中にやめた時（22. の「段階3の2回目の直し
-// （c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。作者「何度か、入力のキャンセル処理をしていると ルーチンやタスクの
+// 打っている間の端からのフリック（docs/SPEC.md の 3.1・12.1・22. の ■36）で、日本語の変換の途中にやめた時（22. の「段階3の2回目の答えの
+// 結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。作者「何度か、入力のキャンセル処理をしていると ルーチンやタスクの
 // ボックスへの文字入力が反映しなくなり、さらにリストの追加もできなくなる」。iPhone・iPad の WebKit は、ページが欄から外しても変換を
 // 終えず、外れた後にキーボードが変換中の字を決める。その前に欄を空にする・外すと、WebKit の中の変換の印が消えた字を指したまま残り、
 // その後はどの欄に打っても字が入らない（src/test/webkitIme.ts がこれを真似る）。やめる時は、先に欄から外し（キーボードを閉じる）、
@@ -593,11 +593,14 @@ function composeHeld(el: HTMLInputElement | HTMLTextAreaElement, text: string) {
   fireEvent.change(el, { target: { value: text } })
 }
 
-/** 人が欄を指で押してフォーカスする */
+/** 人が欄を指で押してフォーカスする（iPhone と同じ順: 離した後に mousedown が来て、その中でフォーカスが来る） */
 async function userFocus(el: HTMLElement) {
   await act(async () => {
     pointer(el, 'pointerdown', 120, 300, 63)
     touch(el, 'touchstart', 120, 300, true)
+    pointer(el, 'pointerup', 120, 300, 63)
+    touch(el, 'touchend', 120, 300, false)
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
   })
   act(() => el.focus())
 }
@@ -790,4 +793,47 @@ describe('変換の終わりを待っている間（字が消える・欄が閉�
     expect(seen).toEqual([''])
     expect(swipeLogText()).toContain('type-cancel-keep')
   })
+
+  it('見えている物を戻す所（keepOnScreen）: 変換の終わりを待っている間に続けて払ってそのリストをその場で畳んだ時は、やめた時に測った分を後から当てない（ページを動かさない。type-cancel-keep も控えない）', async () => {
+    setSwipeLogEnabled(true)
+    disposers.push(() => setSwipeLogEnabled(false))
+    const kept: number[] = []
+    vi.spyOn(keepOnScreen, 'measureKeep').mockImplementation(() => () => {
+      kept.push(69)
+      return { moved: 69 } as keepOnScreen.Kept
+    })
+    const { history } = await openTop('/week/2026-11-08')
+    await openList('routine')
+    composeHeld(field('routine'), 'さんぽ')
+    act(() => history.flick(1))
+    expect(useStackedLists.getState().collapsed.routine).toBe(false)
+    act(() => history.flick(1))
+    expect(useStackedLists.getState().collapsed.routine).toBe(true)
+    await wait(400)
+    await frame()
+    expect(kept).toEqual([])
+    expect(swipeLogText()).not.toContain('type-cancel-keep')
+  })
+
+  it.each(['routine', 'task', 'favorite'] as const)(
+    '%s: 待っている間に、次の払う指がその欄の上から始まった（pointerdown・touchstart だけ。払いなので mousedown は来ない）後に WebKit が戻したフォーカスも、人が戻したのではない（捨てた字は戻らず、書きかけにも入らず、フォーカスもまた外す）',
+    async (list) => {
+      const ime = webkit({ lateMs: 120 })
+      const { history } = await openTop('/week/2026-11-08')
+      await openList(list)
+      const input = field(list)
+      expect(compose(ime, input, 'さんぽ')).toBe(true)
+      act(() => history.flick(1))
+      await act(async () => {
+        pointer(input, 'pointerdown', 40, 300, 64)
+        touch(input, 'touchstart', 40, 300, true)
+      })
+      await wait(300)
+      expect(ime.refocused()).toBe(1)
+      expect(input.value).toBe('')
+      expect(document.activeElement).not.toBe(input)
+      expect(localStorage.getItem(draftKey(list))).toBeNull()
+      expect(ime.stuck()).toBe(false)
+    },
+  )
 })
