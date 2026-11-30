@@ -6,7 +6,7 @@
 // 種は、検査で食い違いが見つかった物とその近く（速く終わるように少しだけ。たくさん流す時は generate と runSeq で）
 import { describe, expect, it, vi } from 'vitest'
 import { setupCalendarTests } from '../../../test/renderCalendar'
-import { compare, generate, onlyPlainRepeats, runSeq } from '../../../test/timeFieldsFuzz'
+import { compare, generate, generateMore, onlyPlainRepeats, runSeq } from '../../../test/timeFieldsFuzz'
 
 vi.mock('../../../domain/itemInput', async (importOriginal) => {
   const m = await importOriginal<typeof import('../../../domain/itemInput')>()
@@ -35,6 +35,13 @@ const IPHONE_SEEDS = [32, 114, 223, 523, 537]
  * 打ち直してから裏に回り、戻って端から払う）
  */
 const IPHONE_AWAY_SEEDS = [5084, 5191]
+/**
+ * 欄の中で変換を決める・印だけ残す・閉じた後に裏に回るなども混ぜた種（generateMore。9cd39f9 では、WebKit が変換を決める時に変換中の字を
+ * 消す入力の出来事を人が打った字とみなし、片付けた後に残った字をまた決めた）: 9046（4日の予定の終了の 000 のまま、ほかの端末で終了が
+ * 0:00 になり、欄の中で確定を押してから［×］）。同じ形の 9169（一覧から選んで欄に戻った所で変換が決まる）は、速く終わるように
+ * leaveWhileComposing.test.tsx の手で書いた手順で見る
+ */
+const IPHONE_MORE_SEEDS = [9046]
 const ANDROID_SEEDS = [0]
 
 /** 違ってよい物（plain がもう決めた字を決め直した時の、保存した値・決めた物・欄の字・元に戻すの数） */
@@ -62,6 +69,22 @@ describe('時刻の欄: 乱数の手順に裏に回る・欄にいるままの�
     '種 %i',
     async (id) => {
       const seq = generate(id, false, true)
+      const a = await runSeq(seq, 'composing')
+      const b = await runSeq(seq, 'plain', a.texts)
+      const allowed = onlyPlainRepeats(a, b) ? PLAIN_REPEAT_KINDS : new Set<string>()
+      const diffs = compare(a, b, { iphone: true }).filter((d) => !allowed.has(d.kind))
+      expect(diffs, JSON.stringify(seq.steps)).toEqual([])
+      expect(a.commits.length).toBeLessThanOrEqual(b.commits.length)
+    },
+    30000,
+  )
+})
+
+describe('時刻の欄: 乱数の手順に欄の中で変換を決める・印だけ残す・閉じた後に裏に回るなども混ぜても、変換の途中のまま（iPhone・iPad）と変換を決めてから打った時が同じ', () => {
+  it.each(IPHONE_MORE_SEEDS)(
+    '種 %i',
+    async (id) => {
+      const seq = generateMore(id)
       const a = await runSeq(seq, 'composing')
       const b = await runSeq(seq, 'plain', a.texts)
       const allowed = onlyPlainRepeats(a, b) ? PLAIN_REPEAT_KINDS : new Set<string>()

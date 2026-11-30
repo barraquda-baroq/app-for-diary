@@ -5,10 +5,12 @@
 // - ページが欄からフォーカスを外しても変換を終えず、外れてから少し後（LATE_MS）にキーボードが決める（外れた欄にまだ変換中の字が
 //   残っている時だけ）。決める時は印の所を選び直すので、フォーカスの無い欄へフォーカスが戻る。そのフォーカスの出来事の中でページが
 //   ほかへ移した（または欄にフォーカスできない: 小さな画面の後ろで inert）時は、決めた字は書かず compositionend も来ない（印は外れる）
+// - 決めた字を書く時は、初めに変換中の字を消し（入力の出来事。inputType は deleteCompositionText）、それから決めた字を書き
+//   （insertFromComposition）、その後に compositionend（Editor の setComposition の ConfirmComposition。候補を押した時も同じ）。
+//   Chromium の InputEvent は、この2つの inputType を作る時に落とすので、出来事に後から付ける
 // - その前にページが欄を空にした・外した時は、変換の印が消えた字を指したまま残り、その後はどの欄に打っても字が入らない（stuck。
 //   変換の候補を押すと印が外れる）
-// 使い方: await installWebkitIme(page)（ページを開く前。{ lateMs } で決めるまでの長さ、{ write: true } で決める時に決めた字を欄へ
-// 書き直す: WebKit の insertTextForConfirmedComposition と同じ。ページがその間に欄を空にしていたら、字が戻る）、
+// 使い方: await installWebkitIme(page)（ページを開く前。{ lateMs } で決めるまでの長さ）、
 // await imeType(page, 'かいぎ')（フォーカスのある欄。字が入ったか）、await imeConfirm(page)（候補を押す）、await imeStuck(page)、
 // await imeRefocused(page)（決める時にフォーカスを戻した回数）
 import type { Page } from '@playwright/test'
@@ -19,8 +21,6 @@ const LATE_MS = 40
 export interface WebkitImeOptions {
   /** 欄から外れてから、キーボードが変換中の字を決めるまで（ms） */
   lateMs?: number
-  /** 決める時に、決めた字を欄へ書き直す（初めは書き直さず、入力の出来事だけ送る） */
-  write?: boolean
 }
 
 declare global {
@@ -34,9 +34,9 @@ declare global {
   }
 }
 
-export async function installWebkitIme(page: Page, { lateMs = LATE_MS, write = false }: WebkitImeOptions = {}): Promise<void> {
+export async function installWebkitIme(page: Page, { lateMs = LATE_MS }: WebkitImeOptions = {}): Promise<void> {
   await page.addInitScript(
-    ({ lateMs, write }: { lateMs: number; write: boolean }) => {
+    ({ lateMs }: { lateMs: number }) => {
       type Field = HTMLInputElement | HTMLTextAreaElement
       let mark: { el: Field; base: string; text: string } | null = null
       let lost = false
@@ -46,10 +46,21 @@ export async function installWebkitIme(page: Page, { lateMs = LATE_MS, write = f
         Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, v)
       }
       const gone = () => !!mark && (!mark.el.isConnected || mark.el.value !== mark.text)
+      /** 入力の出来事（inputType は後から付ける: Chromium の InputEvent は deleteCompositionText・insertFromComposition を落とす） */
+      const input = (el: Field, inputType: string, data: string | null) => {
+        const ev = new InputEvent('input', { bubbles: true, data, isComposing: inputType === 'deleteCompositionText' })
+        Object.defineProperty(ev, 'inputType', { value: inputType })
+        el.dispatchEvent(ev)
+      }
+      /** 決めた字を書く（変換中の字を消してから書き、それから compositionend） */
       const decide = (m: NonNullable<typeof mark>) => {
         mark = null
-        if (write) setValue(m.el, m.text)
-        m.el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: m.text }))
+        if (m.el.value !== m.base) {
+          setValue(m.el, m.base)
+          input(m.el, 'deleteCompositionText', null)
+        }
+        setValue(m.el, m.text)
+        input(m.el, 'insertFromComposition', m.text.slice(m.base.length))
         m.el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: m.text.slice(m.base.length) }))
       }
       /** キーボードが後から決める（印の所を選び直し、フォーカスを戻してから書く） */
@@ -110,7 +121,7 @@ export async function installWebkitIme(page: Page, { lateMs = LATE_MS, write = f
         refocused: () => refocused,
       }
     },
-    { lateMs, write },
+    { lateMs },
   )
 }
 

@@ -8,7 +8,14 @@
 //   押した時（pointerdown の後のフォーカスの移り）にすぐ戻すと、指を離した時（click）に指の下にあるのが押した物と違う物になり、
 //   押した物が効かない。そこで保存はすぐ行い、文章に戻すのは click・pointercancel の時（離して CLICK_WAIT_MS たっても click が来ない
 //   時も）にする。押していない時（Tab など）はすぐ戻す
+// - iPhone・iPad で日本語の変換の途中（下線の付いたまま）に入力欄から離れた時（外・件名を押した・［×］・背景・端からのフリックで閉じる
+//   など）は、入力欄のまま変換が終わるのを待ってから文章に戻す（WebKit は離れた後に変換を決める。その前に入力欄を文章に替えると、変換の
+//   印が消えた字を指したまま残り、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）。保存は今までどおり離れた時に
+//   見えていた字で。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し（キーボードを開き直さない）、人がメモを
+//   押して戻った時は文章に戻さずに続けて打てる。Android・PC は今までどおり（Chromium は離れた時に変換を決める）
 import { useEffect, useRef, useState } from 'react'
+import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { EditIcon } from '../../../ui/icons'
 import { CLICK_WAIT_MS } from '../../calendar/common/parts/QuickAdd'
 import { testIds } from '../../calendar/common/testIds'
@@ -40,6 +47,20 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
   const pressing = useRef(false)
   /** 押している間に入力欄から離れた（押し終わったら文章に戻す） */
   const leaveAfterPress = useRef(false)
+  /** 変換の途中に離れた後、変換が終わってから文章に戻すのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      closing.current?.()
+      closing.current = null
+    },
+    [],
+  )
+  /** 入力欄から離れた: 押している間なら押し終わってから、ほかはすぐ文章に戻す */
+  const leave = () => {
+    if (pressing.current) leaveAfterPress.current = true
+    else setEditing(false)
+  }
 
   // 押している最中かを見る（詳細の画面だけ）。window の捕まえる段階で見るので、押した物の pointerdown・mousedown（フォーカスの
   // 移り）・click より先に分かる。指の時は離した後に mousedown（フォーカスの移り）と click が来るので、離しても CLICK_WAIT_MS は待つ
@@ -144,6 +165,19 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
           onFocus={
             autosave
               ? () => {
+                  const el = ref.current
+                  if (closing.current && el) {
+                    // 変換の終わりを待っている間のフォーカスだけ（ほかの所がもう外していたら何もしない）
+                    if (document.activeElement !== el) return
+                    // WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+                    if (refocusedToConfirm(el)) {
+                      el.blur()
+                      return
+                    }
+                    // 人がメモを押して戻った: 文章に戻すのをやめ、続けて打てる
+                    closing.current()
+                    closing.current = null
+                  }
                   // 押し終わりを待っている間に入力欄へ戻った時は、入力欄のまま
                   leaveAfterPress.current = false
                   setEditing(true)
@@ -154,9 +188,21 @@ export function MemoField({ id, value, onChange, autosave = false }: MemoFieldPr
             autosave
               ? () => {
                   auto.commit()
+                  const el = ref.current
+                  // iPhone・iPad で変換の途中に離れた（WebKit は離れた後に変換を決める）: 入力欄のまま、変換が終わってから文章に戻す
+                  if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+                    leaveAfterPress.current = false
+                    closing.current?.()
+                    closing.current = afterCompositionEnd(el, () => {
+                      closing.current = null
+                      leave()
+                    })
+                    return
+                  }
+                  // 変換の終わりを待っている間（WebKit が戻したフォーカスをまた外した）: 終わってから戻す
+                  if (closing.current) return
                   // 押している間は入力欄のまま（押した物は押した時の並びのまま押される）。押し終わったら文章に戻す
-                  if (pressing.current) leaveAfterPress.current = true
-                  else setEditing(false)
+                  leave()
                 }
               : undefined
           }

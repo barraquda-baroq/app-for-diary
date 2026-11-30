@@ -1,7 +1,8 @@
 // テスト用: 登録・詳細の画面の時刻の欄を、乱数で作った手順（打つ・離れる・一覧から選ぶ・戻る・待つ・ほかの端末で値が替わる・閉じる）で
 // 動かす（docs/SPEC.md の 12.4・22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。
 // generate の away を true にすると、裏に回る（打ちかけを決めてしばらく戻らない）と、欄にフォーカスがあるままのほかの端末の変更も混ぜる
-// （混ぜない時の手順は、混ぜる前と同じ）。
+// （混ぜない時の手順は、混ぜる前と同じ）。generateMore は、それに欄の中で変換を決める（候補・確定を押す）・キーボードが変換を終えた
+// ことにして印だけ残す・閉じた後に裏に回る・何度も裏に回るも混ぜる（generate とは別の手順）。
 // iPhone・iPad は、WebKit の変換を真似て変換の途中のまま離れる（composing）のと、同じ字を変換を決めてから打つ（plain。Android・PC と
 // 同じ道）の2通りで流し、保存した値・決めた回数・欄の字・元に戻すの数を比べる（compare）。Android・PC は、Chromium の変換の3通り
 // （変換を使わない・離れる時に変換の終わりが来る・来ない）で流す。手順は種（id）から決まるので、同じ id は同じ手順
@@ -45,7 +46,9 @@ export type Step =
   | { k: 'external'; patch: { startTime?: string | null; endTime?: string | null } }
   | { k: 'away'; ms: number }
   | { k: 'settle' }
-  | { k: 'end'; how: 'register' | 'close' | 'flick' | 'toast' | 'quiet' }
+  | { k: 'confirm' }
+  | { k: 'drop' }
+  | { k: 'end'; how: 'register' | 'close' | 'flick' | 'toast' | 'quiet'; away?: number }
 
 export interface Seq {
   id: number
@@ -304,6 +307,148 @@ export function generate(id: number, android = false, away = false): Seq {
           [{ k: 'end', how: 'quiet' }, 2],
         ]
   const end = pickW(r, endOpts)
+  if (end.how === 'quiet') steps.push({ k: 'settle' })
+  steps.push(end)
+  return { id, sheet, item, lateMs, steps }
+}
+
+/**
+ * 種 id の手順（iPhone・iPad だけ。generate の away に、欄の中で変換を決める・印だけ残す・閉じた後に裏に回る・何度も裏に回る・
+ * 欄にいるままのほかの端末の変更の後の閉じるを足した物。generate とは別の手順）
+ */
+export function generateMore(id: number): Seq {
+  const r = rng(id * 104729 + 7)
+  const sheet = r() < 0.6 ? 'detail' : 'register'
+  const item =
+    sheet === 'detail'
+      ? pickW(
+          r,
+          Object.keys(DETAIL_ITEMS).map((k) => [k, 1]),
+        )
+      : pickW(
+          r,
+          Object.keys(REGISTER_ITEMS).map((k) => [k, 1]),
+        )
+  const lateMs = pickW(r, [
+    [0, 1],
+    [40, 4],
+    [150, 3],
+    [400, 1],
+  ])
+  const steps: Step[] = []
+  let focused: F | null = null
+  let lastLeft: F | null = null
+  let last: Step['k'] | null = null
+  const away = (): Step => ({ k: 'away', ms: pickW(r, AWAYS) })
+  const n = 3 + Math.floor(r() * 9)
+  for (let i = 0; i < n; i++) {
+    if (focused === null) {
+      const k: Step['k'] = pickW<Step['k']>(r, [
+        ['focus', 5],
+        ['back', lastLeft ? 3 : 0],
+        ['wait', 1],
+        ['external', sheet === 'detail' ? 0.8 : 0],
+        ['settle', 0.8],
+        ['away', 1.2],
+        ['drop', last === 'leave' || last === 'pick' ? 1 : 0],
+      ])
+      if (k === 'focus') {
+        focused = r() < 0.55 ? 'start' : 'end'
+        steps.push({ k: 'focus', f: focused })
+      } else if (k === 'back') {
+        focused = lastLeft
+        steps.push({ k: 'back' })
+      } else if (k === 'wait') steps.push({ k: 'wait', ms: pickW(r, WAITS) })
+      else if (k === 'external')
+        steps.push({
+          k: 'external',
+          patch: pickW<{ startTime?: string | null; endTime?: string | null }>(r, [
+            [{ endTime: '20:00' }, 2],
+            [{ startTime: '08:00' }, 1],
+            [{ startTime: null }, 1],
+            [{ endTime: '00:00' }, 1],
+          ]),
+        })
+      else if (k === 'away') steps.push(away())
+      else if (k === 'drop') steps.push({ k: 'drop' })
+      else steps.push({ k: 'settle' })
+      last = k
+      continue
+    }
+    const k: Step['k'] | 'stop' = pickW<Step['k'] | 'stop'>(r, [
+      ['type', last === 'type' ? 1.5 : 4],
+      ['pick', ['focus', 'back', 'type', 'away', 'external', 'confirm'].includes(last ?? '') ? 1.5 : 0],
+      ['leave', last === 'type' ? 3 : 1],
+      ['wait', 0.5],
+      ['stop', last === 'type' ? 1 : 0.4],
+      ['away', last === 'type' || last === 'away' ? 2.5 : 1],
+      ['external', sheet === 'detail' ? 1.2 : 0],
+      ['confirm', last === 'type' || last === 'away' || last === 'external' ? 1.5 : 0.2],
+      ['drop', 0.4],
+    ])
+    if (k === 'stop') break
+    if (k === 'away') steps.push(away())
+    else if (k === 'external')
+      steps.push({
+        k: 'external',
+        patch: pickW<{ startTime?: string | null; endTime?: string | null }>(r, [
+          [{ endTime: '20:00' }, 2],
+          [{ startTime: '08:00' }, 1],
+          [{ endTime: '00:00' }, 1],
+        ]),
+      })
+    else if (k === 'confirm') steps.push({ k: 'confirm' })
+    else if (k === 'drop') steps.push({ k: 'drop' })
+    else if (k === 'type') {
+      const append = ['back', 'type', 'away', 'external', 'confirm'].includes(last ?? '') && r() < 0.6
+      steps.push(append ? { k: 'type', d: pickW(r, APPEND), how: 'append' } : { k: 'type', d: pickW(r, DIGITS), how: 'replace' })
+    } else if (k === 'pick') {
+      steps.push({ k: 'pick', v: pickW(r, PICKS[focused]) })
+      lastLeft = focused
+      focused = null
+      const x = r()
+      if (x < 0.4) steps.push(away())
+      else if (x < 0.7) steps.push({ k: 'wait', ms: pickW(r, WAITS) })
+    } else if (k === 'leave') {
+      const to = pickW<'other' | 'memo' | 'title' | 'heading'>(r, [
+        ['heading', 3],
+        ['other', 2.5],
+        ['memo', 1.2],
+        ['title', 0.8],
+      ])
+      steps.push({ k: 'leave', to })
+      lastLeft = focused
+      focused = to === 'other' ? (focused === 'start' ? 'end' : 'start') : null
+      const x = r()
+      if (x < 0.3) steps.push(away())
+      else if (x < 0.45) steps.push({ k: 'drop' })
+      else if (to !== 'other' && x < 0.8) steps.push({ k: 'wait', ms: pickW(r, WAITS) })
+    } else steps.push({ k: 'wait', ms: pickW(r, WAITS) })
+    last = k
+  }
+  // 欄にいるまま、ほかの端末で替わってから閉じる・［登録］
+  if (focused && sheet === 'detail' && r() < 0.3)
+    steps.push({
+      k: 'external',
+      patch: pickW<{ startTime?: string | null; endTime?: string | null }>(r, [
+        [{ endTime: '20:00' }, 1],
+        [{ startTime: '08:00' }, 1],
+      ]),
+    })
+  const endOpts: [Step & { k: 'end' }, number][] =
+    sheet === 'register'
+      ? [
+          [{ k: 'end', how: 'register' }, 5],
+          [{ k: 'end', how: 'flick' }, 1.5],
+        ]
+      : [
+          [{ k: 'end', how: 'close' }, 3],
+          [{ k: 'end', how: 'flick' }, 2.5],
+          [{ k: 'end', how: 'toast' }, 1],
+          [{ k: 'end', how: 'quiet' }, 1.5],
+        ]
+  const end = { ...pickW(r, endOpts) }
+  if (end.how !== 'quiet' && r() < 0.35) end.away = pickW(r, AWAYS)
   if (end.how === 'quiet') steps.push({ k: 'settle' })
   steps.push(end)
   return { id, sheet, item, lateMs, steps }
@@ -710,6 +855,13 @@ export async function runSeq(seq: Seq, mode: Mode, typed?: string[]): Promise<Ru
         }
         await frame()
         if (!iphone) androidCheck()
+      } else if (s.k === 'confirm') {
+        // 欄の中で変換の候補・確定を押す（plain はもう決めてある）
+        if (mode === 'composing' && ime) act(() => void ime!.confirm())
+        await wait(5)
+      } else if (s.k === 'drop') {
+        // キーボードが変換を終えたことにする（compositionend は来ない。ページの見張りには変換中の欄が残る）
+        if (mode === 'composing' && ime) ime.drop()
       } else if (s.k === 'settle') {
         await wait(settleMs)
         await frame()
@@ -726,6 +878,11 @@ export async function runSeq(seq: Seq, mode: Mode, typed?: string[]): Promise<Ru
           const btn = screen.queryByRole('button', { name: '開く' })
           if (btn) await fingerTap(btn)
           else res.notes.push('no toast')
+        }
+        if (s.away !== undefined) {
+          act(() => flushAllDrafts())
+          await wait(s.away)
+          await frame()
         }
         await wait(settleMs)
         await frame()

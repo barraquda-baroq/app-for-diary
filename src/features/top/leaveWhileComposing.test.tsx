@@ -1,11 +1,11 @@
 // 日本語の変換の途中（下線の付いたかなのまま）に、小さな画面を閉じる・欄から離れる・一覧から選ぶ時（docs/SPEC.md の 3.1・12.2・22. の
 // 「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。iPhone・iPad の WebKit は、ページが
 // 欄から外しても変換を終えず、外れた後にキーボードが変換中の字を決める。その前に欄を外す（小さな画面を閉じる・行の中の直しを閉じる・
-// ［依頼者］の欄を閉じる）・欄の字を書き替える（時刻を 9:30 の形にする・一覧で選んだ字にする）と、WebKit の中の変換の印が消えた字を
-// 指したまま残り、その後はどの欄に打っても字が入らない（src/test/webkitIme.ts がこれを真似る）。どれも、先に欄から外し（キーボードを
-// 閉じる）、変換が終わってから閉じる・書き替える（src/ui/compositionEnd.ts。終わりが来なければ 300ms で）。閉じ方・決め方・保存する
-// 物は今までどおり（端からのフリックの登録の画面は書きかけを聞かずに捨てる ■27、［登録］は見えている字で足す、外を押した行の中の直しは
-// 保存する）。Android・PC（Chromium は外した時にすぐ変換を決める）は今までどおりその場で閉じる
+// ［依頼者］の欄を閉じる・詳細の画面のメモを文章に戻す）・欄の字を書き替える（時刻を 9:30 の形にする・一覧で選んだ字にする）と、
+// WebKit の中の変換の印が消えた字を指したまま残り、その後はどの欄に打っても字が入らない（src/test/webkitIme.ts がこれを真似る）。
+// どれも、先に欄から外し（キーボードを閉じる）、変換が終わってから閉じる・書き替える（src/ui/compositionEnd.ts。終わりが来なければ
+// 300ms で）。閉じ方・決め方・保存する物は今までどおり（端からのフリックの登録の画面は書きかけを聞かずに捨てる ■27、［登録］は見えて
+// いる字で足す、外を押した行の中の直しは保存する）。Android・PC（Chromium は外した時にすぐ変換を決める）は今までどおりその場で閉じる
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkFavorite, mkItem, mkRoutine, mkTask, T0 } from '../../domain/testData'
@@ -26,6 +26,7 @@ import { listTestIds } from '../lists/common/testIds'
 import { favoritePanelTestIds } from '../lists/favorite/favoriteTestIds'
 import { routinePanelTestIds } from '../lists/routine/routineTestIds'
 import { taskTestIds } from '../lists/task/taskTestIds'
+import { MEMO_VIEW_TEST_ID } from '../item/fields/MemoField'
 import { TIME_ERROR_TEST_ID, timeListTestId } from '../item/fields/TimeFields'
 import { DISCARD_TEST_IDS } from '../item/RegisterSheet'
 import { consumeBackPress } from './closeApp'
@@ -1571,6 +1572,99 @@ describe('WebKit の変換のまね: 時刻の欄を変換の途中に離れた�
     expect(when('o1')).toBe('2026-11-10..2026-11-11 12:00-10:00')
   })
 
+  // WebKit は変換を決める時に、変換中の字を消して（入力の出来事 deleteCompositionText）から決めた字を書き直す（insertFromComposition）。
+  // 片付けた後に残った字（今の値とみなす字）を同じ時刻の字で書き直しただけなら、人が打った字ではない（変換の終わりに今の値にする）
+  it('詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回して 1秒たってから戻り、欄の中で全角の ０ の候補を押す: 欄は決めた後に 24:00 になり、外を押しても締め切り日は1日だけ前（11/12）のまま', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'm4' })
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    composeTime(ime, end, '0')
+    act(() => flushAllDrafts())
+    await wait(1000)
+    let confirmed = false
+    act(() => void (confirmed = ime.confirm('０')))
+    expect(confirmed).toBe(true)
+    await wait(20)
+    await frame()
+    expect(end.value).toBe('24:00')
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(end.value).toBe('24:00')
+    await tap(screen.getByTestId('modal-close'))
+    await settle()
+    await wait(400)
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま、ほかの端末で開始が 8:00 に替わり、0.5秒止まってから欄の中で候補を押して決める: 欄は決めた後に 8:00 になり、外を押しても 8:00（930 は決めない）', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    act(() => void actions.updateItem('o1', { startTime: '08:00' }))
+    await frame()
+    await wait(500)
+    expect(start.value).toBe('930')
+    act(() => void expect(ime.confirm()).toBe(true))
+    await wait(20)
+    await frame()
+    expect(start.value).toBe('8:00')
+    expect(document.activeElement).toBe(start)
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('o1')).toBe('2026-11-10..null 08:00-10:00')
+    expect(start.value).toBe('8:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 11 を変換の途中のまま一覧の 12:00 を選び、変換が決まる前に欄を押して戻ると欄の中で変換が決まる: 欄は 12:00 になり、外を押しても 12:00（選ぶ前の 11 は決めない）', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '11')
+    fireEvent.click(start)
+    await tap(option('12:00'))
+    expect(when('o1')).toBe('2026-11-10..2026-11-11 12:00-10:00')
+    await comeBack(start)
+    await wait(200)
+    await frame()
+    expect(ime.mark()).toBeNull()
+    expect(start.value).toBe('12:00')
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('o1')).toBe('2026-11-10..2026-11-11 12:00-10:00')
+    expect(start.value).toBe('12:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま、ほかの端末で開始が 8:00 に替わった後に、変換中の字を全部消す: 欄は空のままで、外を押すと開始も空にする（変換を決めてから打った字を消した時と同じ）', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    act(() => void actions.updateItem('o1', { startTime: '08:00' }))
+    await frame()
+    act(() => void expect(ime.type(start, '')).toBe(true))
+    await wait(20)
+    await frame()
+    expect(start.value).toBe('')
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('o1')).toBe('2026-11-10..null null-null')
+    expect(start.value).toBe('')
+    expect(ime.stuck()).toBe(false)
+  })
+
   it('Android・PC（OS の［戻る］）: 4日の予定の終了に変換の途中の 0 を打って離れても、今までどおりその場で決め（締め切り日は1日だけ前・欄は 24:00）、［×］もその場で閉じる', async () => {
     vi.spyOn(device, 'currentPopSource').mockReturnValue('os-back')
     const win = new FakeWindow('#/week/2026-11-08')
@@ -1594,5 +1688,150 @@ describe('WebKit の変換のまね: 時刻の欄を変換の途中に離れた�
     fireEvent.click(screen.getByTestId('modal-close'))
     expect(spy).toHaveBeenCalledWith(-1)
     expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+  })
+})
+
+describe('WebKit の変換のまね: 詳細の画面のメモを変換の途中のまま離れる・閉じる時は、入力欄のまま変換の終わりを待ってから文章に戻す（iPhone・iPad）', () => {
+  /** メモの入っている予定（11/11 の面談） */
+  const MEMO = {
+    ...DATA,
+    items: {
+      ...DATA.items,
+      m: mkItem({ id: 'm', title: '面談', start: '2026-11-11', memo: '前のメモ', createdAt: T0 - 86400000 }),
+    },
+  }
+  const memoField = () => screen.queryByTestId(testIds.itemMemo) as HTMLTextAreaElement | null
+  const memoView = () => screen.queryByTestId(MEMO_VIEW_TEST_ID)
+  const heading = () => document.querySelector('.modal h2') as HTMLElement
+  /** 詳細の画面を開き、メモを押して（文章なら押して入力欄にして）めもを変換の途中まで打つ */
+  async function composeMemo(ime: WebkitIme, id: 'a' | 'm') {
+    const r = await openTop('/week/2026-11-08', 'S', MEMO)
+    await openSheet(r.router, { kind: 'detail', id })
+    if (id === 'm') {
+      fireEvent.click(memoView()!)
+      await frame()
+    }
+    const memo = memoField()!
+    expect(document.activeElement === memo || id === 'a').toBe(true)
+    expect(compose(ime, memo, 'めも')).toBe(true)
+    return { ...r, memo }
+  }
+
+  it.each([
+    ['空のメモ', '見出しを押す', 'a', 'heading'],
+    ['空のメモ', '件名を押す', 'a', 'title'],
+    ['空のメモ', 'キーボードの次の欄へのキーで離れる', 'a', 'blur'],
+    ['入っているメモ', '見出しを押す', 'm', 'heading'],
+  ] as const)(
+    '%sに打ち、変換の途中のまま%s: 変換が終わるまで入力欄のまま、終わってから見えていた字で文章に戻し、その後も打てる',
+    async (_, __, id, how) => {
+      const ime = webkit()
+      const { memo } = await composeMemo(ime, id)
+      const typed = id === 'm' ? '前のメモめも' : 'めも'
+      const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+      if (how === 'heading') await tap(heading())
+      else if (how === 'title') {
+        await tap(title)
+        act(() => title.focus())
+      } else act(() => memo.blur())
+      // 変換が終わる前に入力欄を文章に替えると、WebKit の変換の印が消えた字を指したまま残り、どの欄にも打てなくなる
+      expect(memoField()).toBe(memo)
+      expect(getData().items[id].memo).toBe(typed)
+      await settle()
+      await wait(400)
+      expect(ime.stuck()).toBe(false)
+      expect(memoField()).toBeNull()
+      expect(memoView()?.textContent).toBe(typed)
+      expect(getData().items[id].memo).toBe(typed)
+      expect(typeAndConfirm(ime, title, '確認')).toMatch(/確認$/)
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it.each([
+    ['［×］', 'close'],
+    ['背景', 'backdrop'],
+    ['端から払う', 'flick'],
+  ] as const)('メモに打ち、変換の途中のまま%sで閉じる: 見えていた字で保存して閉じ、打てなくならない', async (_, how) => {
+    const ime = webkit()
+    const { history } = await composeMemo(ime, 'm')
+    if (how === 'close') await tap(screen.getByTestId('modal-close'))
+    else if (how === 'backdrop') await tap(document.querySelector('.modal-backdrop') as HTMLElement)
+    else act(() => history.flick(1))
+    await settle()
+    await wait(400)
+    expect(sheetOpen()).toBe(false)
+    expect(getData().items.m.memo).toBe('前のメモめも')
+    expect(ime.stuck()).toBe(false)
+    await routineStillTakesText(ime)
+  })
+
+  it('メモに打ち、変換の途中のまま見出しを押す（WebKit がフォーカスをほかへ移した後にも決めた字を書く時も）: 書き終わるまで入力欄のまま、その後に文章に戻す', async () => {
+    const ime = webkit({ writeAfterFocusMoved: true })
+    const { memo } = await composeMemo(ime, 'a')
+    const connectedAtWrite: boolean[] = []
+    memo.addEventListener('input', () => connectedAtWrite.push(memo.isConnected))
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(connectedAtWrite.length).toBeGreaterThan(0)
+    expect(connectedAtWrite.every(Boolean)).toBe(true)
+    expect(memoField()).toBeNull()
+    expect(memoView()?.textContent).toBe('めも')
+    expect(getData().items.a.memo).toBe('めも')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('メモに打ち、変換の途中のまま見出しを押して、変換が決まる前に人がメモを押して戻る: 入力欄のまま続けて打て、外を押すと打った字で文章に戻す', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { memo } = await composeMemo(ime, 'a')
+    await tap(heading())
+    await act(async () => {
+      memo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      memo.focus()
+    })
+    await wait(200)
+    await frame()
+    expect(memoField()).toBe(memo)
+    expect(document.activeElement).toBe(memo)
+    expect(typeAndConfirm(ime, memo, 'です')).toBe('めもです')
+    await tap(heading())
+    await settle()
+    expect(memoView()?.textContent).toBe('めもです')
+    expect(getData().items.a.memo).toBe('めもです')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('メモに打って候補を押して決めてから見出しを押す: 今までどおりすぐ文章に戻す（待たない）', async () => {
+    const ime = webkit()
+    const { memo } = await composeMemo(ime, 'a')
+    act(() => void ime.confirm())
+    await tap(heading())
+    expect(memoField()).toBeNull()
+    expect(memoView()?.textContent).toBe('めも')
+    expect(getData().items.a.memo).toBe('めも')
+    expect(memo.isConnected).toBe(false)
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('Android・PC（OS の［戻る］）: メモに変換の途中の字を打ったまま見出しを押すと、今までどおりその場で文章に戻す', async () => {
+    vi.spyOn(device, 'currentPopSource').mockReturnValue('os-back')
+    const win = new FakeWindow('#/week/2026-11-08')
+    const history = createAppHistory({ window: win, source: 'os-back', armOnLeaveFail: false, screenOf })
+    const r = await renderAt('/week/2026-11-08', { width: 'S', history, data: MEMO as never })
+    disposers.push(() => {
+      r.router.dispose()
+      history.dispose()
+    })
+    await openSheet(r.router, { kind: 'detail', id: 'a' })
+    const memo = memoField()!
+    act(() => memo.focus())
+    fireEvent.compositionStart(memo)
+    fireEvent.change(memo, { target: { value: 'めも' } })
+    await tap(heading())
+    expect(memoField()).toBeNull()
+    expect(memoView()?.textContent).toBe('めも')
+    expect(getData().items.a.memo).toBe('めも')
+    fireEvent.compositionEnd(document.body)
   })
 })

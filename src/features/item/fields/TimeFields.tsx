@@ -13,7 +13,9 @@
 // し（離れた押し方が［登録］なら、その時刻で足す）、欄の字だけを変換が終わってから包む所の今の値（9:30 の形・選んだ時刻。終了の 0:00 なら
 // 24:00、終了 = 開始なら空）にする（show）。それまで残る欄の字は、人がまた打つまでは今の値と同じ物とみなす（もう一度決めない。stale）。
 // 欄にフォーカスがあるまま値が替わった時（裏に回って打ちかけを決めた・ほかの端末で替わった）は、欄の中で変換が終わるか離れるまで待つ
-// （時間では待ち終えない）。一覧から選んだ時は先に欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し、
+// （時間では待ち終えない）。WebKit は変換を決める時に、変換中の字を消してから決めた字を書き直す（入力の出来事が2つ来る）ので、残った
+// 字を同じ時刻の字で書き直しただけなら人が打った字とみなさない（変換中の字を全部消しただけなら、消した後の字にする）。一覧から選んだ
+// 時は先に欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し、
 // 人が押したほかの欄があれば、その後に人がほかの物を押していない時だけ、変換が終わってからそこへ戻す。人が欄を押して戻った時は、続けて
 // 打てる（打った字は、変換を決めてから打った時と同じに決める）。Android・PC は今までどおり
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
@@ -67,6 +69,13 @@ const OPTIONS: Record<TimeWhich, Option[]> = {
   end: timeOptions('end').map((v) => ({ value: v, label: displayHm(v) })),
 }
 
+/** a と b が同じ時刻の字か（同じ字、または同じ時刻に読める字。全角の候補など） */
+function sameTime(a: string, b: string, which: TimeWhich): boolean {
+  if (a === b) return true
+  const t = parseTime(a, which)
+  return t !== undefined && t === parseTime(b, which)
+}
+
 /** 日本語の変換中の Enter（変換を決めるだけ。Safari は isComposing を付けず keyCode 229） */
 const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229
 
@@ -97,6 +106,13 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
    * 書き替えられずに残っている字か。人がまた打つまでは包む所の今の値と同じ物とみなし、決めない（変換が終わったら今の値にする）
    */
   const stale = useRef(false)
+  /** stale にした時に欄に残っていた字（WebKit が変換を決める時に書き直す字が、これと同じ時刻なら人が打った字ではない） */
+  const staleText = useRef('')
+  /**
+   * stale の間に、WebKit が変換中の字を消した（deleteCompositionText）後、まだ書き直していない（変換の終わりまで書き直さなければ、人が
+   * 変換中の字を全部消した）
+   */
+  const staleCut = useRef(false)
   /** 変換が終わるのを待っている間（待つのをやめる関数） */
   const closing = useRef<(() => void) | null>(null)
   /** 待っている間に WebKit が変換を決めるために戻したフォーカスで、人が押したほかの欄から外れた時のその欄（変換が終わったら戻す） */
@@ -113,6 +129,7 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   const settleText = () => {
     if (!stale.current) return
     stale.current = false
+    staleCut.current = false
     setText(shown(pending.current.value))
   }
   /**
@@ -125,7 +142,9 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   const show = (next: string) => {
     const el = ref.current
     if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+      if (!stale.current) staleText.current = el.value
       stale.current = true
+      staleCut.current = false
       markDraftClean(draftKey.current)
       closing.current?.()
       closing.current = null
@@ -156,6 +175,7 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
       return
     }
     stale.current = false
+    staleCut.current = false
     setText(next)
   }
   // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す
@@ -281,8 +301,17 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
         autoComplete="off"
         enterKeyHint="done"
         onChange={(e) => {
-          committedOnTab.current = false
-          stale.current = false
+          const type = (e.nativeEvent as InputEvent).inputType
+          // WebKit が変換を決める時の、変換中の字を消す・決めた字を書き直す入力の出来事（残った字を同じ時刻の字で書き直しただけなら、
+          // 人が打った字ではない。残った字は今の値とみなしたまま、変換の終わりに今の値にする）
+          if (stale.current && type === 'deleteCompositionText') staleCut.current = true
+          else if (stale.current && type === 'insertFromComposition' && sameTime(e.target.value, staleText.current, which))
+            staleCut.current = false
+          else {
+            committedOnTab.current = false
+            stale.current = false
+            staleCut.current = false
+          }
           setText(e.target.value)
           setActive(-1)
         }}
@@ -307,7 +336,18 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
           if (!isComposingIn(el)) settleText()
         }}
         onCompositionEnd={() => {
-          // 人が戻った後（待つのはもうやめた）に、欄の中で変換が終わった: 残った字を今の値にする（WebKit が決めた字を書いた後に）
+          // 人が戻った後（待つのはもうやめた）に、欄の中で変換が終わった: 残った字を今の値にする（WebKit が決めた字を書いた後に）。
+          // 変換中の字を消した後に書き直さずに終わった（人が変換中の字を全部消した）時は、消した後の字を人が打った字にする
+          if (staleCut.current && !closing.current) {
+            staleCut.current = false
+            stale.current = false
+            committedOnTab.current = false
+            // 打ちかけ（閉じる・裏に回る時に決める）にする（欄の字は消した時にもう替わっているので、上の useEffect は動かない）
+            const t = ref.current?.value ?? ''
+            if (t !== shown(pending.current.value) && parseTime(t, which) !== undefined)
+              markDraftDirty(draftKey.current, flushTyped)
+            return
+          }
           if (!stale.current || closing.current) return
           setTimeout(() => {
             const el = ref.current

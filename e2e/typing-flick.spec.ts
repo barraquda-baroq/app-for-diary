@@ -474,7 +474,7 @@ test.describe(
       test(`${list}: 変換の途中に払ってやめ、変換が決まる前に、次の払いを入力欄の上の左の端の幅の中から始める: そのリストを畳み、捨てた字は欄にも書きかけにも戻らない（払う指は mousedown を送らないので、WebKit が戻したフォーカスを人が戻したと見ない）`, async ({
         page,
       }) => {
-        await installWebkitIme(page, { lateMs: 250, write: true })
+        await installWebkitIme(page, { lateMs: 250 })
         await openLists(page, MONTH)
         await listFold(page, list).tap()
         await expectCollapsed(page, list, false)
@@ -988,6 +988,58 @@ test.describe(
         expect(await imeStuck(page)).toBe(false)
       })
 
+      // WebKit は変換を決める時に、変換中の字を消してから決めた字を書き直す（e2e/webkitIme.ts）。片付けた後に残った字を同じ字で
+      // 書き直しただけなら、人が打った字とみなさない
+      test('詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回して 1.5秒たってから戻り、欄の中で候補を押して決める: 欄は 24:00 になり、外を押しても締め切り日は1日だけ前（11/12）のまま', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { m4: TIMED.m4 } } })
+        await openTimedDetail(page, 'm4')
+        const end = page.getByTestId('item-end-time')
+        await end.tap()
+        await end.fill('')
+        expect(await imeType(page, '0')).toBe(true)
+        await setVisibility(page, 'hidden')
+        await page.waitForTimeout(1500)
+        await setVisibility(page, 'visible')
+        await expect(end).toHaveValue('0')
+        expect(await imeConfirm(page)).toBe(true)
+        await expect(end).toHaveValue('24:00')
+        await page.locator('.modal h2').first().tap()
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        await expect(end).toHaveValue('24:00')
+        await page.getByTestId('modal-close').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('詳細の画面: 1日の予定（9:00〜10:00）の開始に 930 を変換の途中のまま、ほかの端末で開始が 8:00 に替わり、欄の中で候補を押して決める: 欄は 8:00 になり、外を押しても 8:00（930 は決めない）', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+        await openTimedDetail(page, 'o1')
+        const start = page.getByTestId('item-start-time')
+        await start.tap()
+        await start.fill('')
+        expect(await imeType(page, '930')).toBe(true)
+        await page.evaluate(() => window.__ds.actions.updateItem('o1', { startTime: '08:00' }))
+        await page.waitForTimeout(600)
+        await expect(start).toHaveValue('930')
+        expect(await imeConfirm(page)).toBe(true)
+        await expect(start).toHaveValue('8:00')
+        await page.locator('.modal h2').first().tap()
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-10:00')
+        await expect(start).toHaveValue('8:00')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
       for (const next of ['end', 'memo'] as const)
         test(`詳細の画面: 1日の予定（9:00〜10:00）の開始に 8 を変換の途中のまま、${next === 'end' ? '終了の欄' : 'メモ'}を押す: 変換が終わった後も押した欄にフォーカスがあり${next === 'end' ? '（一覧も開いたまま）' : ''}、続けて打てる`, async ({
           page,
@@ -1022,6 +1074,56 @@ test.describe(
           expect(await imeStuck(page)).toBe(false)
         })
     })
+  },
+)
+
+// ---------- iPhone・iPad: 詳細の画面のメモを変換の途中のまま離れる・閉じる ----------
+test.describe(
+  'iPhone・iPad: 詳細の画面のメモを変換の途中のまま離れる・閉じる時は、入力欄のまま変換の終わりを待ってから文章に戻す（e2e/webkitIme.ts で WebKit の変換を真似る）',
+  { tag: ['@s'] },
+  () => {
+    for (const [dev, use, leaves] of [
+      ['iPhone', { userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } }, ['outside', 'title', 'close', 'flick']],
+      ['iPad', { userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true }, ['outside']],
+    ] as const)
+      test.describe(dev, () => {
+        test.use(use)
+        for (const leave of leaves)
+          test(`メモに打ち、変換の途中のまま${{ outside: '見出しを押す', title: '件名を押す', close: '［×］を押す', flick: '端から払う' }[leave]}: 見えていた字で保存し、その後も打った字が入る`, async ({
+            page,
+          }) => {
+            await installWebkitIme(page)
+            await openLists(page, WEEK, { extra: { items: { o1: { ...TIMED.o1, memo: '前のメモ' } } } })
+            await openTimedDetail(page, 'o1')
+            await page.getByTestId('item-memo-view').tap()
+            const memo = page.getByTestId('item-memo')
+            await expect(memo).toBeFocused()
+            expect(await imeType(page, 'めも')).toBe(true)
+            if (leave === 'outside') await page.locator('.modal h2').first().tap()
+            else if (leave === 'title') await page.getByTestId('item-title').tap()
+            else if (leave === 'close') await page.getByTestId('modal-close').tap()
+            else await edgeFlick(page, 'right', { y: 120 })
+            await page.waitForTimeout(400)
+            expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+            expect(await page.evaluate(() => window.__ds.getData().items.o1?.memo)).toBe('前のメモめも')
+            if (leave === 'outside' || leave === 'title') {
+              await expect(page.getByTestId('item-memo-view')).toHaveText('前のメモめも')
+              await page.getByTestId('item-title').tap()
+              expect(await imeType(page, 'かく'), '件名に字が入る').toBe(true)
+              await imeConfirm(page)
+              await expect(page.getByTestId('item-title')).toHaveValue('面談かく')
+            } else {
+              await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+              await historySettled(page)
+              await showList(page, 'routine', 'switch')
+              const input = listInput(page, 'routine')
+              await input.click()
+              expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+              await imeConfirm(page)
+              await expect(input).toHaveValue('散歩')
+            }
+          })
+      })
   },
 )
 
