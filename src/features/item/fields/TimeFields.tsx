@@ -10,8 +10,10 @@
 // iPhone・iPad で、日本語のキーボードで打った数字が変換の途中（下線の付いたまま）に欄を離れた・一覧から選んだ時は、欄の字は変換が
 // 終わってから書き替える（9:30 の形・選んだ時刻。iPhone・iPad の WebKit は離れた後に変換を決める。その前に欄の字を書き替えると、その後は
 // どの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。一覧から選んだ時は欄から外す。待っている間に WebKit が変換を決めるために
-// 戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、続けて打てる）。離れた時の読める時刻は、離れた時にすぐ包む所へ渡す（離れた
-// 押し方が［登録］なら、その［登録］で足す）。Android・PC は今までどおり離れた時に決める
+// 戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、続けて打てる）。離れた時の読める時刻・一覧から選んだ時刻は、その時にすぐ
+// 包む所へ渡す（その後の押し方が［登録］なら、その時刻で足す）。変換が終わった後は、欄の字を包む所の今の値（終了の 0:00 なら 24:00、
+// 終了 = 開始なら空）にするだけで、同じ字をもう一度決めない（決め直すと、複数日の予定の終了の 0:00 で締め切り日をもう1日前にしていた）。
+// Android・PC は今までどおり離れた時に決める
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { displayHm } from '../../../domain/dates'
@@ -79,10 +81,16 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   const ref = useRef<HTMLInputElement>(null)
   const listId = useId()
   const options = OPTIONS[which]
+  /**
+   * iPhone・iPad で変換の途中に離れた・一覧から選んだ時に、もう片付けた欄の字の時刻（離れた時に決めた時刻・選んだ時刻に置き替えた打った
+   * 字の時刻。欄の字は変換が終わるまで書き替えないので、その字が読める時刻がこれの間は、もう一度決めない。片付けていなければ undefined）
+   */
+  const settled = useRef<string | null | undefined>(undefined)
   // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す。iPhone・iPad でこの欄がまだ変換の
   // 途中（離れた時に決めた値が来た）の間は書き替えない（変換が終わってから commitText が書き替える）
   useEffect(() => {
     if (ref.current && isComposingIn(ref.current) && currentPopSource() === 'edge-flick') return
+    settled.current = undefined
     setText(shown(value))
   }, [value])
 
@@ -97,12 +105,13 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
     markDraftClean(draftKey.current)
     if (p.text === shown(p.value)) return
     const parsed = parseTime(p.text, which)
-    if (parsed === undefined || parsed === p.value) return
+    if (parsed === undefined || parsed === p.value || parsed === settled.current) return
     p.value = parsed
     p.onCommit(parsed)
   }).current
   useEffect(() => {
-    if (text !== shown(value) && parseTime(text, which) !== undefined) markDraftDirty(draftKey.current, flushTyped)
+    const parsed = parseTime(text, which)
+    if (text !== shown(value) && parsed !== undefined && parsed !== settled.current) markDraftDirty(draftKey.current, flushTyped)
     else markDraftClean(draftKey.current)
   }, [text, value, which, flushTyped])
   useEffect(() => flushTyped, [flushTyped])
@@ -111,17 +120,22 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   }, [disabled])
   const anchorValue = useMemo(() => timeListAnchor(which, value, startTime), [which, value, startTime])
 
-  /** 打った字を決める（読めない字は元の値に戻す）。描いた時の字ではなく今の字（変換が終わるのを待った後にも呼ぶ） */
+  /**
+   * 打った字を決める（読めない字は元の値に戻す）。描いた時の字ではなく今の字（変換が終わるのを待った後にも呼ぶ）。もう片付けた字（settled）
+   * なら決めず、欄を今の値にするだけ
+   */
   const commitText = () => {
     const { text, value, onCommit } = pending.current
     const parsed = parseTime(text, which)
+    const done = settled.current
+    settled.current = undefined
     if (parsed === undefined) {
       setText(shown(value))
       onUnreadable(true)
       return
     }
     onUnreadable(false)
-    if (parsed === value) {
+    if (parsed === value || parsed === done) {
       setText(shown(value))
       return
     }
@@ -132,6 +146,7 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
     setOpen(false)
     setActive(-1)
     onUnreadable(false)
+    settled.current = undefined
     setText(shown(v))
     if (v !== pending.current.value) pending.current.onCommit(v)
   }
@@ -154,8 +169,9 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   }
   const pick = (v: string) => {
     const el = ref.current
-    // iPhone・iPad で変換の途中（一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では決めない）、まだ変換中なら変換が終わって
-    // から選んだ時刻にする（Android・PC は今までどおりすぐ。Chromium は字を書き替えると変換をやめる）
+    // iPhone・iPad で変換の途中（一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では決めない）、まだ変換中なら選んだ時刻はすぐ
+    // 包む所へ渡し（変換が決まる前の［登録］も、選んだ時刻で足す）、欄の字は変換が終わってから今の値にする（打っていた字はもう決めない。
+    // Android・PC は今までどおりすぐ。Chromium は字を書き替えると変換をやめる）
     if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
       if (document.activeElement === el) {
         committedOnTab.current = true
@@ -164,7 +180,14 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
       if (isComposingIn(el)) {
         setOpen(false)
         setActive(-1)
-        afterComposing(el, () => pickNow(v))
+        onUnreadable(false)
+        const p = pending.current
+        settled.current = parseTime(p.text, which)
+        if (v !== p.value) p.onCommit(v)
+        afterComposing(el, () => {
+          settled.current = undefined
+          setText(shown(pending.current.value))
+        })
         return
       }
     }
@@ -261,12 +284,16 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
           if (committedOnTab.current) committedOnTab.current = false
           else if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
             // iPhone・iPad で変換の途中に離れた: 読める時刻はすぐ包む所へ渡し（離れた押し方が［登録］なら、その［登録］で足す）、欄の字
-            // （9:30 の形）は変換が終わってから書き替える
+            // （9:30 の形）は変換が終わってから書き替える（決めた字は settled にして、その時にもう一度決めない）
             const p = pending.current
             const parsed = parseTime(p.text, which)
-            if (parsed !== undefined && parsed !== p.value) {
-              onUnreadable(false)
-              p.onCommit(parsed)
+            if (parsed !== undefined) {
+              const again = parsed === p.value || parsed === settled.current
+              settled.current = parsed
+              if (!again) {
+                onUnreadable(false)
+                p.onCommit(parsed)
+              }
             }
             afterComposing(el, commitText)
           } else if (!closing.current) commitText()

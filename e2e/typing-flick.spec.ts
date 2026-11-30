@@ -717,6 +717,193 @@ function dupItem(): Item {
   }
 }
 
+/** 時刻を試す予定（4日の 11/10〜11/13 の 9:00〜18:00・1日の 11/10 の 9:00〜10:00） */
+const TIMED: Record<string, Item> = {
+  m4: { ...dupItem(), id: 'm4', title: '出張', due: '2026-11-13', startTime: '09:00', endTime: '18:00' },
+  o1: { ...dupItem(), id: 'o1', title: '面談', startTime: '09:00', endTime: '10:00' },
+}
+const whenOf = (page: Page, id: string) =>
+  page.evaluate((i) => {
+    const it = window.__ds.getData().items[i]
+    return it ? `${it.start}..${it.due} ${it.startTime}-${it.endTime}` : null
+  }, id)
+
+async function openTimedDetail(page: Page, id: string) {
+  const bar = page.getByTestId(`week-start-${id}`)
+  if (await bar.count()) await bar.first().click()
+  else await page.getByTestId(`week-card-${id}`).locator('.wk-open').click()
+  await expect(page.getByTestId('item-sheet')).toBeVisible()
+  await historySettled(page)
+}
+
+// ---------- iPhone・iPad: 時刻の欄を変換の途中に離れた・一覧から選んだ後に、決めた時刻をもう一度決めない ----------
+test.describe(
+  'iPhone・iPad: 時刻の欄を変換の途中に離れた・一覧から選んだ時は、その時刻を1回だけ決める（e2e/webkitIme.ts で WebKit の変換を真似る）',
+  { tag: ['@s'] },
+  () => {
+    for (const [dev, use] of [
+      ['iPhone', { userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } }],
+      ['iPad', { userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true }],
+    ] as const)
+      test.describe(dev, () => {
+        test.use(use)
+        for (const [how, label] of [
+          ['leave', '外を押してから［×］'],
+          ['close', '［×］'],
+          ['flick', '端から払う'],
+        ] as const) {
+          if (dev === 'iPad' && how !== 'leave') continue
+          test(`詳細の画面: 4日の予定（11/10〜11/13）の終了に 0 を変換の途中のまま${label}: 締め切り日は1日だけ前（11/12）で終了は 24:00、その後も打った字が入る`, async ({
+            page,
+          }) => {
+            await installWebkitIme(page)
+            await openLists(page, WEEK, { extra: { items: { m4: TIMED.m4 } } })
+            await openTimedDetail(page, 'm4')
+            const end = page.getByTestId('item-end-time')
+            await end.tap()
+            await end.fill('')
+            expect(await imeType(page, '0')).toBe(true)
+            if (how === 'leave') {
+              await page.locator('.modal h2').first().tap()
+              await expect(end).toHaveValue('24:00')
+              await page.waitForTimeout(400)
+              expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+              await expect(end).toHaveValue('24:00')
+              await page.getByTestId('modal-close').tap()
+            } else if (how === 'close') await page.getByTestId('modal-close').tap()
+            else await edgeFlick(page, 'right', { y: 120 })
+            await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+            await historySettled(page)
+            await page.waitForTimeout(400)
+            expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+            expect(await imeStuck(page)).toBe(false)
+            await showList(page, 'routine', 'switch')
+            const input = listInput(page, 'routine')
+            await input.click()
+            expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+            await imeConfirm(page)
+            await expect(input).toHaveValue('散歩')
+          })
+        }
+      })
+
+    test.describe('iPhone 440×956', () => {
+      test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+      test('登録の画面（11/10〜11/12・開始 9:00）: 終了に 0 を変換の途中のまま、メモを押してから［登録］: 11/10〜11/11 の 9:00〜24:00 で1件だけ足す', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK)
+        await page.getByTestId('cal-add').click()
+        await expect(page.getByTestId('item-title')).toBeFocused()
+        await page.keyboard.type('研修')
+        await page.getByTestId('item-due').click()
+        await page.getByTestId('item-date-picker').locator('[data-date="2026-11-12"]').click()
+        const start = page.getByTestId('item-start-time')
+        await start.fill('9:00')
+        await page.locator('.modal h2').first().click()
+        const end = page.getByTestId('item-end-time')
+        await end.tap()
+        await end.fill('')
+        expect(await imeType(page, '0')).toBe(true)
+        await page.getByTestId('item-memo').tap()
+        await expect(end).toHaveValue('24:00')
+        await page.waitForTimeout(400)
+        await page.getByTestId('item-register').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        const added = await page.evaluate(() =>
+          Object.values(window.__ds.getData().items)
+            .filter((i) => i.title === '研修')
+            .map((i) => `${i.start}..${i.due} ${i.startTime}-${i.endTime}`),
+        )
+        expect(added).toEqual(['2026-11-10..2026-11-11 09:00-24:00'])
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('詳細の画面: 1日の予定（9:00〜10:00）の終了に 900 を変換の途中のまま離れると、終了は空になり欄も空。開始を 8:00 にして閉じても、終了は空のまま', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+        await openTimedDetail(page, 'o1')
+        const end = page.getByTestId('item-end-time')
+        await end.tap()
+        await end.fill('')
+        expect(await imeType(page, '900')).toBe(true)
+        await page.locator('.modal h2').first().tap()
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 09:00-null')
+        await expect(end).toHaveValue('')
+        const start = page.getByTestId('item-start-time')
+        await start.tap()
+        await start.fill('8:00')
+        await page.locator('.modal h2').first().tap()
+        await expect.poll(() => whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-null')
+        await page.getByTestId('modal-close').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-null')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('登録の画面: 開始に 11 を打ち、変換の途中のまま一覧の 12:00 を選んで、変換が決まる前（キーボードが遅く決める）に［登録］: 選んだ 12:00 で1件だけ足す', async ({
+        page,
+      }) => {
+        await installWebkitIme(page, { lateMs: 250 })
+        await openLists(page, WEEK)
+        await page.getByTestId('cal-add').click()
+        await expect(page.getByTestId('item-title')).toBeFocused()
+        await page.keyboard.type('じこく')
+        const start = page.getByTestId('item-start-time')
+        await start.tap()
+        expect(await imeType(page, '11')).toBe(true)
+        await page.getByTestId('item-time-list-start').getByRole('option', { name: '12:00' }).tap()
+        await page.waitForTimeout(60)
+        await expect(start).toHaveValue('11')
+        await page.getByTestId('item-register').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        const added = await page.evaluate(() =>
+          Object.values(window.__ds.getData().items)
+            .filter((i) => i.title === 'じこく')
+            .map((i) => i.startTime),
+        )
+        expect(added).toEqual(['12:00'])
+        expect(await imeStuck(page)).toBe(false)
+      })
+    })
+  },
+)
+
+// ---------- Android・PC: 時刻の欄を変換の途中に離れても今までどおり（CDP の Input.imeSetComposition） ----------
+test.describe(
+  'Android・PC: 時刻の欄に変換の途中の字を残して離れても、今までどおりその場で1回だけ決める',
+  { tag: ['@s', '@pc'] },
+  () => {
+    test('詳細の画面: 4日の予定（11/10〜11/13）の終了に変換の途中の 0 を打って外を押し、［×］: 締め切り日は1日だけ前（11/12）で終了は 24:00', async ({
+      page,
+    }) => {
+      await openLists(page, WEEK, { extra: { items: { m4: TIMED.m4 } } })
+      await openTimedDetail(page, 'm4')
+      const end = page.getByTestId('item-end-time')
+      await end.click()
+      await end.fill('')
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Input.imeSetComposition', { text: '0', selectionStart: 1, selectionEnd: 1 })
+      await cdp.detach()
+      await page.locator('.modal h2').first().click()
+      await expect(end).toHaveValue('24:00')
+      expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+      await page.getByTestId('modal-close').click()
+      await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+      await historySettled(page)
+      expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    })
+  },
+)
+
 // ---------- Android・PC: Chromium の本物の変換（CDP の Input.imeSetComposition）。変換の途中に時刻を一覧から選んだ後も今までどおり ----------
 test.describe(
   'Android・PC: 変換の途中に時刻を一覧から選んだ後（Chromium は字を書き替えた欄に compositionend を送らない）に打ち直して［登録］を押すと、欄の字のとおりに足す',
