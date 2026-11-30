@@ -29,6 +29,12 @@ setupCalendarTests()
  * 0:00 になった後に、終了の ０ のままもう一方の欄を押す）・537（読めない字のまま離れて戻る）。Android・PC の種 0 は、開始を一覧から選んでから打ち直す
  */
 const IPHONE_SEEDS = [32, 114, 223, 523, 537]
+/**
+ * 裏に回る・欄にいるままのほかの端末の変更を混ぜた種（generate の away。c4f7c53 では打てなくなった）: 5084（登録の画面の開始の 2 を
+ * 変換の途中のまま裏に回り、0.4秒で戻ってもう一方の欄を押して［登録］）・5191（開始を変換の途中にほかの端末で終了が替わり、続けて
+ * 打ち直してから裏に回り、戻って端から払う）
+ */
+const IPHONE_AWAY_SEEDS = [5084, 5191]
 const ANDROID_SEEDS = [0]
 
 /** 違ってよい物（plain がもう決めた字を決め直した時の、保存した値・決めた物・欄の字・元に戻すの数） */
@@ -45,6 +51,22 @@ describe('時刻の欄: 乱数の手順で、変換の途中のまま離れた�
       const diffs = compare(a, b, { iphone: true }).filter((d) => !allowed.has(d.kind))
       expect(diffs, JSON.stringify(seq.steps)).toEqual([])
       // 変換の途中のまま離れた方が、決める回数は多くない
+      expect(a.commits.length).toBeLessThanOrEqual(b.commits.length)
+    },
+    30000,
+  )
+})
+
+describe('時刻の欄: 乱数の手順に裏に回る・欄にいるままのほかの端末の変更を混ぜても、変換の途中のまま（iPhone・iPad）と変換を決めてから打った時が同じ', () => {
+  it.each(IPHONE_AWAY_SEEDS)(
+    '種 %i',
+    async (id) => {
+      const seq = generate(id, false, true)
+      const a = await runSeq(seq, 'composing')
+      const b = await runSeq(seq, 'plain', a.texts)
+      const allowed = onlyPlainRepeats(a, b) ? PLAIN_REPEAT_KINDS : new Set<string>()
+      const diffs = compare(a, b, { iphone: true }).filter((d) => !allowed.has(d.kind))
+      expect(diffs, JSON.stringify(seq.steps)).toEqual([])
       expect(a.commits.length).toBeLessThanOrEqual(b.commits.length)
     },
     30000,

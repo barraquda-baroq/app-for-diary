@@ -1201,6 +1201,175 @@ describe('WebKit の変換のまね: 時刻の欄を変換の途中に離れた�
     },
   )
 
+  // 欄にフォーカスがあるまま変換の途中の時に値が替わった（裏に回って打ちかけを決めた・ほかの端末で替わった）時は、時間がたっても
+  // 欄の字を書き替えない（変換の終わりを待つ上限の 0.3秒は、欄から外れた後の物。人は変換の途中のまま、いくらでも止まっていられる）
+  it('詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回して 1秒たってから戻る: 欄は 0 のままで打てなくならず、外を押すと締め切り日は1日だけ前（11/12）で欄は 24:00。キーボードが決める時に戻したフォーカスもまた外す', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'm4' })
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    composeTime(ime, end, '0')
+    act(() => flushAllDrafts())
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    await wait(1000)
+    await frame()
+    expect(end.value).toBe('0')
+    expect(ime.stuck()).toBe(false)
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(ime.refocused()).toBe(1)
+    expect(document.activeElement).not.toBe(end)
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(end.value).toBe('24:00')
+    await tap(screen.getByTestId('modal-close'))
+    await settle()
+    await wait(400)
+    expect(sheetOpen()).toBe(false)
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(ime.stuck()).toBe(false)
+    await routineStillTakesText(ime)
+  })
+
+  it('詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回して 1秒たってから戻り、欄の中で候補を押して決める: 欄は決めた後に 24:00 になり、締め切り日は1日だけ前のまま', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'm4' })
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    composeTime(ime, end, '0')
+    act(() => flushAllDrafts())
+    await wait(1000)
+    expect(ime.stuck()).toBe(false)
+    let confirmed = false
+    act(() => void (confirmed = ime.confirm()))
+    expect(confirmed).toBe(true)
+    await wait(20)
+    await frame()
+    expect(end.value).toBe('24:00')
+    expect(document.activeElement).toBe(end)
+    await tap(heading())
+    await settle()
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(end.value).toBe('24:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it.each([
+    ['1秒たってから戻って 0 を続けて打つ', 1000, 0],
+    ['すぐ戻って 0 を続けて打ち、0.5秒止まる', 100, 500],
+  ] as const)(
+    '詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回し、%sから外を押す: 打った 00 は変換を決めてから打った時と同じく決め（締め切り日はもう1日前）、欄は 24:00。打てなくならない',
+    async (_, away, pause) => {
+      const ime = webkit()
+      const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+      await openSheet(router, { kind: 'detail', id: 'm4' })
+      const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+      composeTime(ime, end, '0')
+      act(() => flushAllDrafts())
+      await wait(away)
+      expect(ime.stuck()).toBe(false)
+      composeMore(ime, end, '0', '0')
+      expect(end.value).toBe('00')
+      await wait(pause)
+      expect(ime.stuck()).toBe(false)
+      await tap(heading())
+      await settle()
+      await wait(400)
+      expect(when('m4')).toBe('2026-11-10..2026-11-11 09:00-24:00')
+      expect(end.value).toBe('24:00')
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it('登録の画面: 開始に 9 を変換の途中のまま、アプリを裏に回して 1秒たってから戻り、30 を続けて打って［登録］: 打った 9:30 で1件だけ足し、打てなくならない', async () => {
+    const ime = webkit()
+    await openTop()
+    fireEvent.click(screen.getByTestId(testIds.calAdd))
+    await frame()
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(typeAndConfirm(ime, title, '会議')).toBe('会議')
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '9')
+    act(() => flushAllDrafts())
+    await wait(1000)
+    expect(start.value).toBe('9')
+    expect(ime.stuck()).toBe(false)
+    composeMore(ime, start, '9', '30')
+    await tap(screen.getByTestId(testIds.itemRegister), 0)
+    await settle()
+    await wait(400)
+    expect(sheetOpen()).toBe(false)
+    expect(
+      Object.values(getData().items)
+        .filter((i) => i.title === '会議')
+        .map((i) => i.startTime),
+    ).toEqual(['09:30'])
+    expect(ime.stuck()).toBe(false)
+    await routineStillTakesText(ime)
+  })
+
+  it('詳細の画面: 開始に 93 を変換の途中のまま、ほかの端末で開始が 8:00 に替わり、0.5秒止まる: 欄は 93 のままで打てなくならず、外を押すと 8:00（93 は決めない。変換を決めてから打った字がほかの端末の 8:00 に書き替わった時と同じ）', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '93')
+    act(() => void actions.updateItem('o1', { startTime: '08:00' }))
+    await frame()
+    await wait(500)
+    expect(start.value).toBe('93')
+    expect(ime.stuck()).toBe(false)
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('o1')).toBe('2026-11-10..null 08:00-10:00')
+    expect(start.value).toBe('8:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 93 を変換の途中のまま、ほかの端末で開始が 8:00 に替わり、すぐ 0 を続けて打ち（930）、0.5秒止まってから外を押す: 打った 9:30 にし、打てなくならない', async () => {
+    const ime = webkit()
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '93')
+    act(() => void actions.updateItem('o1', { startTime: '08:00' }))
+    await frame()
+    composeMore(ime, start, '93', '0')
+    await wait(500)
+    expect(ime.stuck()).toBe(false)
+    await tap(heading())
+    await settle()
+    await wait(400)
+    expect(when('o1')).toBe('2026-11-10..null 09:30-10:00')
+    expect(start.value).toBe('9:30')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('Android・PC（OS の［戻る］）: 4日の予定の終了に変換の途中の 0 を打ったまま裏に回ると、今までどおりその場で決めて欄も 24:00 にする', async () => {
+    vi.spyOn(device, 'currentPopSource').mockReturnValue('os-back')
+    const win = new FakeWindow('#/week/2026-11-08')
+    const history = createAppHistory({ window: win, source: 'os-back', armOnLeaveFail: false, screenOf })
+    const r = await renderAt('/week/2026-11-08', { width: 'S', history, data: TIMED as never })
+    disposers.push(() => {
+      r.router.dispose()
+      history.dispose()
+    })
+    await openSheet(r.router, { kind: 'detail', id: 'm4' })
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    act(() => end.focus())
+    fireEvent.change(end, { target: { value: '' } })
+    fireEvent.compositionStart(end)
+    fireEvent.change(end, { target: { value: '0' } })
+    act(() => flushAllDrafts())
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+    expect(end.value).toBe('24:00')
+    expect(document.activeElement).toBe(end)
+    await wait(400)
+    expect(end.value).toBe('24:00')
+    expect(when('m4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+  })
+
   it.each([
     ['終了の欄', 0],
     ['終了の欄', 40],
@@ -1235,6 +1404,104 @@ describe('WebKit の変換のまね: 時刻の欄を変換の途中に離れた�
       expect(ime.stuck()).toBe(false)
     },
   )
+
+  /** 押してもフォーカスを取らず、欄からも外さないボタンを押す（iPhone・iPad で、押した欄にフォーカスが残る時） */
+  async function tapKeepingFocus(target: HTMLElement) {
+    await act(async () => {
+      pointer(target, 'pointerdown', 120, 120, 73)
+      touch(target, 'touchstart', 120, 120, true)
+    })
+    await act(async () => {
+      pointer(target, 'pointerup', 120, 120, 73)
+      touch(target, 'touchend', 120, 120, false)
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
+      fireEvent.click(target)
+    })
+  }
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま終了の欄を押し、変換が決まる前に終了の一覧の 12:00 を選ぶ: 変換が終わった後に、閉じた終了の一覧を開き直さない（lateMs 250）', async () => {
+    const ime = webkit({ lateMs: 250 })
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    await tapField(end)
+    expect(screen.queryByTestId(timeListTestId('end'))).not.toBeNull()
+    await tap(option('12:00'))
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    await wait(400)
+    await frame()
+    expect(ime.refocused()).toBe(1)
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    expect(document.activeElement).not.toBe(start)
+    expect(when('o1')).toBe('2026-11-10..null 09:30-12:00')
+    expect(start.value).toBe('9:30')
+    expect(end.value).toBe('12:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま終了の欄を押し、変換が決まる前に種類のボタンを押す（終了の一覧が閉じる）: 変換が終わった後に、終了の一覧を開き直さない（lateMs 150）', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    await tapField(screen.getByTestId(testIds.itemEndTime))
+    await tapKeepingFocus(screen.getByTestId(testIds.itemKind('private')))
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    await wait(400)
+    await frame()
+    expect(ime.refocused()).toBe(1)
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    expect(document.activeElement).not.toBe(start)
+    expect(when('o1')).toBe('2026-11-10..null 09:30-10:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま終了の欄を押し、キーボードが変換を決めてから欄へ戻す前に人がボタンを押す: 終了の欄へ戻さない（押した所を替えない）', async () => {
+    const ime = webkit({ lateMs: 40 })
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    await tapField(screen.getByTestId(testIds.itemEndTime))
+    const button = screen.getByTestId(testIds.itemKind('private'))
+    // WebKit が変換を決めるために開始の欄へフォーカスを戻した直後（欄へ戻す前の 0ms より先）に、ボタンを押した指の mousedown が来る
+    const onFocus = (e: FocusEvent) => {
+      if (e.target !== start) return
+      document.removeEventListener('focus', onFocus, true)
+      queueMicrotask(() => button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })))
+    }
+    document.addEventListener('focus', onFocus, true)
+    disposers.push(() => document.removeEventListener('focus', onFocus, true))
+    await wait(150)
+    await frame()
+    expect(ime.refocused()).toBe(1)
+    expect(document.activeElement).toBe(document.body)
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    expect(when('o1')).toBe('2026-11-10..null 09:30-10:00')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('詳細の画面: 開始に 930 を変換の途中のまま終了の欄を押し、変換が決まる前にメモを押す: 変換が終わった後もメモにフォーカスがある（最後に押した欄へ戻す。lateMs 150）', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { router } = await openTop('/week/2026-11-08', 'S', TIMED)
+    await openSheet(router, { kind: 'detail', id: 'o1' })
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    composeTime(ime, start, '930')
+    await tapField(screen.getByTestId(testIds.itemEndTime))
+    const memo = screen.getByTestId(testIds.itemMemo) as HTMLTextAreaElement
+    await tapField(memo)
+    await wait(300)
+    await frame()
+    expect(ime.refocused()).toBe(1)
+    expect(document.activeElement).toBe(memo)
+    expect(screen.queryByTestId(timeListTestId('end'))).toBeNull()
+    expect(when('o1')).toBe('2026-11-10..null 09:30-10:00')
+    expect(ime.stuck()).toBe(false)
+  })
 
   it.each([
     ['', false],

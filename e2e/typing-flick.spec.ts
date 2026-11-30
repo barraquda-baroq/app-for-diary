@@ -728,6 +728,13 @@ const whenOf = (page: Page, id: string) =>
     return it ? `${it.start}..${it.due} ${it.startTime}-${it.endTime}` : null
   }, id)
 
+/** アプリを裏に回す（hidden）・戻す（visible） */
+const setVisibility = (page: Page, state: 'hidden' | 'visible') =>
+  page.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+
 async function openTimedDetail(page: Page, id: string) {
   const bar = page.getByTestId(`week-start-${id}`)
   if (await bar.count()) await bar.first().click()
@@ -931,6 +938,53 @@ test.describe(
         await historySettled(page)
         await page.waitForTimeout(400)
         expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('詳細の画面: 4日の予定の終了に 0 を変換の途中のまま、アプリを裏に回して 1.5秒たってから戻る: 欄は 0 のままで打てなくならず、外を押すと締め切り日は1日だけ前（11/12）で欄は 24:00、件名にも打てる', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { m4: TIMED.m4 } } })
+        await openTimedDetail(page, 'm4')
+        const end = page.getByTestId('item-end-time')
+        await end.tap()
+        await end.fill('')
+        expect(await imeType(page, '0')).toBe(true)
+        await setVisibility(page, 'hidden')
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        // 変換の終わりを待つ上限（0.3秒）より長く裏にいる。欄にフォーカスがあるまま変換の途中なので、欄の字は替えない
+        await page.waitForTimeout(1500)
+        await setVisibility(page, 'visible')
+        await expect(end).toHaveValue('0')
+        expect(await imeStuck(page)).toBe(false)
+        await page.locator('.modal h2').first().tap()
+        await expect(end).toHaveValue('24:00')
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        expect(await imeStuck(page)).toBe(false)
+        await page.getByTestId('item-title').tap()
+        expect(await imeType(page, 'あ'), '件名に字が入る').toBe(true)
+      })
+
+      test('詳細の画面: 1日の予定（9:00〜10:00）の開始に 93 を変換の途中のまま、ほかの端末で開始が 8:00 に替わり、0.6秒止まる: 欄は 93 のままで打てなくならず、外を押すと 8:00（93 は決めない）', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+        await openTimedDetail(page, 'o1')
+        const start = page.getByTestId('item-start-time')
+        await start.tap()
+        await start.fill('')
+        expect(await imeType(page, '93')).toBe(true)
+        await page.evaluate(() => window.__ds.actions.updateItem('o1', { startTime: '08:00' }))
+        await page.waitForTimeout(600)
+        await expect(start).toHaveValue('93')
+        expect(await imeStuck(page)).toBe(false)
+        await page.locator('.modal h2').first().tap()
+        await expect(start).toHaveValue('8:00')
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-10:00')
         expect(await imeStuck(page)).toBe(false)
       })
 

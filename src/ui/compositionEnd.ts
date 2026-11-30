@@ -114,6 +114,19 @@ function watch(): void {
 }
 watch()
 
+/** 人が押した・キーを打った回数（今まで。後で noOtherPressSince と比べる） */
+export function personInputs(): number {
+  return inputs
+}
+
+/**
+ * since（personInputs() の値）の後に、人がほかの物を押していないか（何も押さず・キーも打っていない、または最後に押したのが el か
+ * そのラベル・最後がキー）
+ */
+export function noOtherPressSince(el: Element, since: number): boolean {
+  return inputs <= since || byUser(el, since)
+}
+
 /** el で変換している途中か（compositionstart の後、compositionend がまだ来ていない） */
 export function isComposingIn(el: Element | null | undefined): boolean {
   return !!el && composing === el

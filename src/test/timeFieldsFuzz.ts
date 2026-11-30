@@ -1,5 +1,7 @@
 // テスト用: 登録・詳細の画面の時刻の欄を、乱数で作った手順（打つ・離れる・一覧から選ぶ・戻る・待つ・ほかの端末で値が替わる・閉じる）で
 // 動かす（docs/SPEC.md の 12.4・22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え（入力のキャンセルの後に打てなくなる）」）。
+// generate の away を true にすると、裏に回る（打ちかけを決めてしばらく戻らない）と、欄にフォーカスがあるままのほかの端末の変更も混ぜる
+// （混ぜない時の手順は、混ぜる前と同じ）。
 // iPhone・iPad は、WebKit の変換を真似て変換の途中のまま離れる（composing）のと、同じ字を変換を決めてから打つ（plain。Android・PC と
 // 同じ道）の2通りで流し、保存した値・決めた回数・欄の字・元に戻すの数を比べる（compare）。Android・PC は、Chromium の変換の3通り
 // （変換を使わない・離れる時に変換の終わりが来る・来ない）で流す。手順は種（id）から決まるので、同じ id は同じ手順
@@ -19,6 +21,7 @@ import { createAppHistory, setHistoryHandler } from '../history/appHistory'
 import type { SingleEntryHistory } from '../history/singleEntryHistory'
 import { actions } from '../store/actions'
 import { getData } from '../store/appStore'
+import { flushAllDrafts } from '../store/draftRegistry'
 import { DEFAULT_PREFS, initialCalendarUi, useCalendarUi, usePrefs, useStackedLists, useToasts } from '../store/uiStore'
 import { resetUndoForTests, useUndo } from '../store/undoStore'
 import { deferUntilCompositionEnd } from '../ui/compositionEnd'
@@ -40,6 +43,7 @@ export type Step =
   | { k: 'wait'; ms: number }
   | { k: 'back' }
   | { k: 'external'; patch: { startTime?: string | null; endTime?: string | null } }
+  | { k: 'away'; ms: number }
   | { k: 'settle' }
   | { k: 'end'; how: 'register' | 'close' | 'flick' | 'toast' | 'quiet' }
 
@@ -164,8 +168,17 @@ const WAITS: [number, number][] = [
   [500, 1],
 ]
 
-/** 種 id の手順（android: Android・PC の手順。キーボードが決めるまでの長さは 0、端からのフリックは無い） */
-export function generate(id: number, android = false): Seq {
+/** 裏に回っている長さ（ms。変換の終わりを待つ上限の 0.3秒より長い） */
+const AWAYS: [number, number][] = [
+  [400, 1],
+  [1000, 1],
+]
+
+/**
+ * 種 id の手順（android: Android・PC の手順。キーボードが決めるまでの長さは 0、端からのフリックは無い。away: 裏に回るのと、欄に
+ * フォーカスがあるままのほかの端末の変更も混ぜる）
+ */
+export function generate(id: number, android = false, away = false): Seq {
   const r = rng(id * 7919 + 101)
   const sheet = r() < 0.55 ? 'detail' : 'register'
   const item =
@@ -199,6 +212,7 @@ export function generate(id: number, android = false): Seq {
         ['wait', 1],
         ['external', sheet === 'detail' ? 0.6 : 0],
         ['settle', 1],
+        ...(away ? ([['away', 0.6]] as [Step['k'], number][]) : []),
       ])
       if (k === 'focus') {
         focused = r() < 0.55 ? 'start' : 'end'
@@ -217,6 +231,7 @@ export function generate(id: number, android = false): Seq {
             [{ endTime: '00:00' }, 1],
           ]),
         })
+      else if (k === 'away') steps.push({ k: 'away', ms: pickW(r, AWAYS) })
       else steps.push({ k: 'settle' })
       last = k
       continue
@@ -227,8 +242,32 @@ export function generate(id: number, android = false): Seq {
       ['leave', last === 'type' ? 4 : 1],
       ['wait', 0.6],
       ['stop', last === 'type' ? 1.2 : 0.3],
+      ...(away
+        ? ([
+            ['away', last === 'type' ? 1.5 : 0.5],
+            ['external', sheet === 'detail' ? 0.8 : 0],
+          ] as [Step['k'], number][])
+        : []),
     ])
     if (k === 'stop') break
+    // 欄にフォーカスがあるまま裏に回る・ほかの端末で替わる（その後も同じ欄にいる。開始を空にする変更は、終了の欄を押せなくするので混ぜない）
+    if (k === 'away') {
+      steps.push({ k: 'away', ms: pickW(r, AWAYS) })
+      last = k
+      continue
+    }
+    if (k === 'external') {
+      steps.push({
+        k: 'external',
+        patch: pickW(r, [
+          [{ endTime: '20:00' }, 2],
+          [{ startTime: '08:00' }, 1],
+          [{ endTime: '00:00' }, 1],
+        ]),
+      })
+      last = k
+      continue
+    }
     if (k === 'type') {
       const append = (last === 'back' || last === 'type') && r() < 0.6
       steps.push(append ? { k: 'type', d: pickW(r, APPEND), how: 'append' } : { k: 'type', d: pickW(r, DIGITS), how: 'replace' })
@@ -649,7 +688,14 @@ export async function runSeq(seq: Seq, mode: Mode, typed?: string[]): Promise<Ru
         lastLeft = focused
         focused = null
       } else if (s.k === 'wait') await wait(s.ms)
-      else if (s.k === 'external') {
+      else if (s.k === 'away') {
+        // 裏に回る（src/store/lifecycle.ts の saveBeforeLeave が打ちかけを決める）。変換の途中の字はそのまま
+        act(() => flushAllDrafts())
+        if (!iphone) androidCheck()
+        await wait(s.ms)
+        await frame()
+        if (!iphone) androidCheck()
+      } else if (s.k === 'external') {
         if (seq.sheet !== 'detail') continue
         const cur = getData().items[seq.item]
         if (!cur) continue

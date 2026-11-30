@@ -12,15 +12,22 @@
 // 読めない字を戻す・一覧から選ぶ・欄の外で値が替わった時は、変換を決めてから同じ字を打った時（Android・PC と同じ）と同じことをその場で
 // し（離れた押し方が［登録］なら、その時刻で足す）、欄の字だけを変換が終わってから包む所の今の値（9:30 の形・選んだ時刻。終了の 0:00 なら
 // 24:00、終了 = 開始なら空）にする（show）。それまで残る欄の字は、人がまた打つまでは今の値と同じ物とみなす（もう一度決めない。stale）。
-// 一覧から選んだ時は先に欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し、人が押したほかの欄があれば、
-// 変換が終わってからそこへ戻す。人が欄を押して戻った時は、続けて打てる（打った字は、変換を決めてから打った時と同じに決める）。
-// Android・PC は今までどおり
+// 欄にフォーカスがあるまま値が替わった時（裏に回って打ちかけを決めた・ほかの端末で替わった）は、欄の中で変換が終わるか離れるまで待つ
+// （時間では待ち終えない）。一覧から選んだ時は先に欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し、
+// 人が押したほかの欄があれば、その後に人がほかの物を押していない時だけ、変換が終わってからそこへ戻す。人が欄を押して戻った時は、続けて
+// 打てる（打った字は、変換を決めてから打った時と同じに決める）。Android・PC は今までどおり
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { displayHm } from '../../../domain/dates'
 import { parseTime, timeListAnchor, timeOptions } from '../../../domain/itemInput'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
-import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import {
+  afterCompositionEnd,
+  isComposingIn,
+  noOtherPressSince,
+  personInputs,
+  refocusedToConfirm,
+} from '../../../ui/compositionEnd'
 import { currentPopSource } from '../../../ui/device'
 import { ClockIcon } from '../../../ui/icons'
 import { cls } from '../../calendar/common/parts/itemLook'
@@ -110,7 +117,10 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   }
   /**
    * 欄の字を next にする。iPhone・iPad でこの欄がまだ変換の途中なら、字は替えず（stale）、変換が終わってから今の値にする（その時、
-   * WebKit が戻したフォーカスで外れた欄があれば、そこへ戻す）
+   * WebKit が戻したフォーカスで外れた欄があれば、離れた後に人がほかの物を押していなければ、そこへ戻す）。欄にフォーカスがあるまま
+   * （裏に回って決めた・ほかの端末で替わった）なら時間では待ち終えず、欄の中で変換が終わった時（onCompositionEnd）か、離れた時
+   * （onBlur の commitText がまたここへ来る）に今の値にする（変換の終わりを待つ上限は、欄から外れた後の物。人は変換の途中のまま、
+   * いくらでも止まっていられる）
    */
   const show = (next: string) => {
     const el = ref.current
@@ -118,13 +128,26 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
       stale.current = true
       markDraftClean(draftKey.current)
       closing.current?.()
+      closing.current = null
+      if (document.activeElement === el) {
+        resume.current = null
+        return
+      }
+      const since = personInputs()
       closing.current = afterCompositionEnd(el, () => {
         closing.current = null
         flushSync(settleText)
         const back = resume.current
         resume.current = null
         const now = document.activeElement
-        if (back && back.isConnected && !back.disabled && (now === null || now === document.body)) {
+        // 離れた後に人がほかの物（一覧の時刻・ボタンなど）を押していたら戻さない（人が選んだ所を替えない）
+        if (
+          back &&
+          back.isConnected &&
+          !back.disabled &&
+          (now === null || now === document.body) &&
+          noOtherPressSince(back, since)
+        ) {
           back.focus({ preventScroll: true })
           // 押すと一覧を開く欄（時刻・依頼者）は、押した時に開いた一覧が外れた時に閉じたので、開き直す
           if (back.getAttribute('role') === 'combobox') back.click()
