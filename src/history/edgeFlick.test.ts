@@ -6,13 +6,14 @@
 // フォーカスのある入力欄の上から押した指・ドラッグの途中・押した後に前の版の履歴への身振り（popstate）が来た指は渡さない
 // （フォーカスの無い入力欄の上から押した指は渡す。22. の「端からのフリックの3回目の直した版（788e842）を試した答え」。拡大している
 // 時は、フォーカスの無い入力欄の上からも渡さず、端の幅も画面の上の長さで決める）。
-// 渡した後 300ms の間の click は打ち消す。付けるのは iPhone・iPad の1つの履歴の形（SingleEntryHistory）の時だけ
+// 渡した後 300ms の間の click は打ち消す。付けるのは iPhone・iPad の1つの履歴の形（SingleEntryHistory）の時だけ。
+// 端で追い始めた指を離すまで（edgePressing）は、トップの画面が表示中を決め直さない（3.5）。離した時は、フリックを渡した後に知らせる
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screenOf } from '../features/calendar/common/calendarHistory'
 import { EDGE_ZONE_PX, SWIPE_CLICK_GUARD_MS, SWIPE_SLOP_PX } from '../features/calendar/common/swipe'
 import { FakeWindow } from '../test/fakeHistoryWindow'
 import { AppHistory } from './appHistory'
-import { attachEdgeFlick, edgeOfScreen, installEdgeFlick } from './edgeFlick'
+import { attachEdgeFlick, edgeOfScreen, edgePressing, installEdgeFlick, onEdgePressEnd } from './edgeFlick'
 import { SingleEntryHistory } from './singleEntryHistory'
 import { setEdgeZonePx } from './edgeZone'
 import { clearSwipeLog, setSwipeLogEnabled, swipeLogText } from './swipeLog'
@@ -223,7 +224,7 @@ describe('画面の端から内へ払った指を受け取る（installEdgeFlick
     expect(flick.mock.calls).toEqual([[-1], [1]])
     const log = swipeLogText()
     expect(log.split('\n').filter((l) => / edge-skip \{"why":"zoomed"\}/.test(l))).toHaveLength(2)
-    expect(log).toMatch(/ edge-down \{"x":5,"y":300,"side":-1,"w":\d+,"zone":44,"scale":2\}/)
+    expect(log).toMatch(/ edge-down \{"x":5,"y":300,"side":-1,"w":\d+,"zone":44,"sy":0,"scale":2\}/)
   })
 
   it('フォーカスのある入力欄（カーソル・字を選ぶつまみがある）の上から押した指は渡さない。書ける要素（contenteditable）は、フォーカスのある要素の中の物の上からも渡さない', () => {
@@ -330,7 +331,7 @@ describe('画面の端から内へ払った指を受け取る（installEdgeFlick
     expect(flick).not.toHaveBeenCalled()
   })
 
-  it('記録を取る時は、端で押した指（edge-down: 位置・端・見えている所の幅・端の幅）と離した指（edge-up: 動き・長さ・向き・どうしたか）を控える。端でない指は控えない', () => {
+  it('記録を取る時は、端で押した指（edge-down: 位置・端・見えている所の幅・端の幅・ページの縦の位置）と離した指（edge-up: 動き・長さ・向き・どうしたか・離した時のページの縦の位置）を控える。端でない指は控えない', () => {
     setSwipeLogEnabled(true)
     install()
     swipe(5, 100)
@@ -339,11 +340,31 @@ describe('画面の端から内へ払った指を受け取る（installEdgeFlick
     setEdgeZonePx(20)
     swipe(6, 100)
     const log = swipeLogText()
-    expect(log).toMatch(/ edge-down \{"x":5,"y":300,"side":-1,"w":\d+,"zone":44\}/)
-    expect(log).toMatch(/ edge-down \{"x":6,"y":300,"side":-1,"w":\d+,"zone":20\}/)
-    expect(log).toMatch(/ edge-up \{"x0":5,"dx":100,"dy":0,"ms":120,"dir":-1,"result":"flick"\}/)
-    expect(log).toMatch(/ edge-up \{"x0":\d+,"dx":100,"dy":0,"ms":120,"dir":-1,"result":"outward"\}/)
+    expect(log).toMatch(/ edge-down \{"x":5,"y":300,"side":-1,"w":\d+,"zone":44,"sy":0\}/)
+    expect(log).toMatch(/ edge-down \{"x":6,"y":300,"side":-1,"w":\d+,"zone":20,"sy":0\}/)
+    expect(log).toMatch(/ edge-up \{"x0":5,"dx":100,"dy":0,"ms":120,"dir":-1,"result":"flick","sy":0\}/)
+    expect(log).toMatch(/ edge-up \{"x0":\d+,"dx":100,"dy":0,"ms":120,"dir":-1,"result":"outward","sy":0\}/)
     expect(log.split('\n').filter((l) => / edge-down /.test(l))).toHaveLength(3)
+  })
+
+  it('記録のページの縦の位置（sy）は、押した時と離した時のそれぞれの位置（px に丸める。払う指でページが動いた分が分かる）', () => {
+    setSwipeLogEnabled(true)
+    install()
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(649.4)
+    send(document.body, 'touchstart', 5, 300, 1)
+    scrollY.mockReturnValue(621.6)
+    for (const [x, y] of [
+      [30, 305],
+      [60, 312],
+      [105, 320],
+    ]) {
+      clock += 30
+      send(document.body, 'touchmove', x, y, 1)
+    }
+    send(document.body, 'touchend', 105, 324, 0)
+    const log = swipeLogText()
+    expect(log).toMatch(/ edge-down \{"x":5,"y":300,"side":-1,"w":\d+,"zone":44,"sy":649\}/)
+    expect(log).toMatch(/ edge-up \{"x0":5,"dx":100,"dy":24,"ms":90,"dir":-1,"result":"flick","sy":622\}/)
   })
 
   it('押した時にドラッグの途中なら、その指は追わずに数えなかった訳（edge-skip drag）を控える。フォーカスのある入力欄の上は focused、横にスクロールできる所の上は sideways', () => {
@@ -371,6 +392,125 @@ describe('画面の端から内へ払った指を受け取る（installEdgeFlick
       'edge-skip {"why":"sideways"}',
     ])
     expect(lines.some((l) => / edge-up /.test(l))).toBe(false)
+  })
+})
+
+describe('端に指を置いている間（edgePressing・onEdgePressEnd。トップの画面が表示中を決め直さない間。3.5）', () => {
+  /** 知らせを控える（呼ばれた時の edgePressing も） */
+  function watchEnd(order: string[]) {
+    disposers.push(onEdgePressEnd(() => order.push(`end ${edgePressing()}`)))
+  }
+
+  it('端で追い始めた指を離すまで true。フリックを渡す間も true のままで、渡した後に終わりを知らせる（離した後に決め直す）', () => {
+    const order: string[] = []
+    uninstall = installEdgeFlick(window, { flick: (side) => order.push(`flick ${side} ${edgePressing()}`), now })
+    watchEnd(order)
+    expect(edgePressing()).toBe(false)
+    send(document.body, 'touchstart', 5, 300, 1)
+    expect(edgePressing()).toBe(true)
+    for (const x of [30, 60, 105]) {
+      clock += 30
+      send(document.body, 'touchmove', x, 300, 1)
+      expect(edgePressing()).toBe(true)
+    }
+    send(document.body, 'touchend', 105, 300, 0)
+    expect(order).toEqual(['flick -1 true', 'end false'])
+    expect(edgePressing()).toBe(false)
+  })
+
+  it('フリックにならずに離した・端末が取った（touchcancel）・2本目の指が触れた・止まってから動かした（長押し）時も、そこで終わりを知らせる。縦に動かし始めた指は、離すまで置いている間のまま', () => {
+    const order: string[] = []
+    const flick = install()
+    watchEnd(order)
+    // 短い
+    swipe(5, 30)
+    expect(order).toEqual(['end false'])
+    // 端末が取った
+    send(document.body, 'touchstart', 5, 300, 1)
+    send(document.body, 'touchcancel', 5, 300, 0)
+    expect(order).toEqual(['end false', 'end false'])
+    // 2本目の指
+    send(document.body, 'touchstart', 5, 300, 1)
+    send(document.body, 'touchmove', 20, 300, 2)
+    expect(edgePressing()).toBe(false)
+    expect(order).toHaveLength(3)
+    send(document.body, 'touchend', 20, 300, 0)
+    // 長押し（400ms 止まってから動かした）
+    send(document.body, 'touchstart', 5, 300, 1)
+    clock += 450
+    send(document.body, 'touchmove', 40, 300, 1)
+    expect(edgePressing()).toBe(false)
+    expect(order).toHaveLength(4)
+    send(document.body, 'touchend', 40, 300, 0)
+    // 縦に動かし始めた（払い始めの 24px が水平から 30° より縦）: 後から横へ払ってフリックになることもあるので、離すまで置いている間のまま
+    send(document.body, 'touchstart', 5, 300, 1)
+    clock += 30
+    send(document.body, 'touchmove', 10, 330, 1)
+    expect(edgePressing()).toBe(true)
+    expect(order).toHaveLength(4)
+    clock += 30
+    send(document.body, 'touchmove', 12, 420, 1)
+    expect(edgePressing()).toBe(true)
+    send(document.body, 'touchend', 12, 420, 0)
+    expect(edgePressing()).toBe(false)
+    expect(order).toHaveLength(5)
+    expect(flick).not.toHaveBeenCalled()
+  })
+
+  it('払い始めの 24px が縦に寄っていても、全体が払いならフリックとして渡し、渡す間も置いている間のまま（渡した後に終わりを知らせる）', () => {
+    const order: string[] = []
+    uninstall = installEdgeFlick(window, { flick: (side) => order.push(`flick ${side} ${edgePressing()}`), now })
+    watchEnd(order)
+    send(document.body, 'touchstart', 3, 500, 1)
+    clock += 20
+    send(document.body, 'touchmove', 13, 525, 1)
+    expect(edgePressing()).toBe(true)
+    for (const [x, y] of [
+      [100, 535],
+      [160, 540],
+    ]) {
+      clock += 20
+      send(document.body, 'touchmove', x, y, 1)
+      expect(edgePressing()).toBe(true)
+    }
+    send(document.body, 'touchend', 160, 540, 0)
+    expect(order).toEqual(['flick -1 true', 'end false'])
+  })
+
+  it('離した出来事が来なかった時は、次に押した初めに終わりを知らせる。外した時も終わる', () => {
+    const order: string[] = []
+    install()
+    watchEnd(order)
+    send(document.body, 'touchstart', 5, 300, 1)
+    send(document.body, 'touchstart', 6, 300, 1)
+    expect(order).toEqual(['end false'])
+    expect(edgePressing()).toBe(true)
+    uninstall?.()
+    uninstall = null
+    expect(edgePressing()).toBe(false)
+    expect(order).toEqual(['end false', 'end false'])
+  })
+
+  it('端でない指・数えなかった指（フォーカスのある入力欄の上・ドラッグの途中）は追わないので、置いている間も false（知らせもしない）', () => {
+    const order: string[] = []
+    let dragging = false
+    install({ dragging: () => dragging })
+    watchEnd(order)
+    send(document.body, 'touchstart', 200, 300, 1)
+    expect(edgePressing()).toBe(false)
+    send(document.body, 'touchend', 300, 300, 0)
+    document.body.innerHTML = '<input data-testid="field" />'
+    const field = document.querySelector('[data-testid="field"]') as HTMLInputElement
+    field.focus()
+    send(field, 'touchstart', 5, 300, 1)
+    expect(edgePressing()).toBe(false)
+    send(field, 'touchend', 105, 300, 0)
+    field.blur()
+    dragging = true
+    send(document.body, 'touchstart', 5, 300, 1)
+    expect(edgePressing()).toBe(false)
+    send(document.body, 'touchend', 105, 300, 0)
+    expect(order).toEqual([])
   })
 })
 

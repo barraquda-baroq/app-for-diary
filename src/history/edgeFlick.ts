@@ -22,9 +22,13 @@
 //   ボタンを押さない）。離れた所の click（すぐ次に押した別の所・キーボード）は打ち消さない
 // - 端の指は、なぞって前後の期間へ移る所（src/features/calendar/common/useSwipe.ts）では数えない（同じ edgeOfScreen・同じ端の幅で
 //   決める。1回の払いでモードと期間の両方が替わらない）
-// - 設定で記録を取る時は、端で押した指（edge-down: 位置・端・見えている所の幅・端の幅。拡大している時は倍率も）・数えなかった訳
-//   （edge-skip: focused・sideways・zoomed・drag）・離した指（edge-up: 動き・長さ・向き・どうしたか）を控える（src/history/swipeLog.ts。
-//   何をしたかは履歴の側の flick）
+// - 端で追い始めた指を離すまで（edgePressing。取り消された・2本目の指が触れた・止まってから動かした時もそこまで。縦に動かし始めた
+//   指も、後から横へ払ってフリックになることがあるので離すまで）は、トップの画面が表示中（切り替えの列の下線）を決め直さない
+//   （src/features/top/TopPage.tsx。docs/SPEC.md の 3.5。iPhone は払う指の縦の動きの分だけページを送るので、その動きで畳むリストが
+//   替わらないように）。終わった時（フリックならそれを渡した後）に onEdgePressEnd で知らせ、置いている間に見送った決め直しをする
+// - 設定で記録を取る時は、端で押した指（edge-down: 位置・端・見えている所の幅・端の幅・ページの縦の位置。拡大している時は倍率も）・
+//   数えなかった訳（edge-skip: focused・sideways・zoomed・drag）・離した指（edge-up: 動き・長さ・向き・どうしたか・離した時のページの
+//   縦の位置）を控える（src/history/swipeLog.ts。何をしたかは履歴の側の flick）
 // src/App.tsx が、iPhone・iPad の1つの履歴の形の時だけ付ける（attachEdgeFlick。Android・PC には付けない）
 import {
   edgeSide,
@@ -101,6 +105,31 @@ type TouchesEvent = Event & { readonly touches?: ArrayLike<TouchPoint>; readonly
 
 const CAPTURE = { capture: true, passive: true } as const
 
+/** 端で追い始めた指を置いている間か（離した・取り消された・2本目の指・長押しの時まで） */
+let edgePress = false
+/** 端で追っていた指が終わった時に呼ぶ物 */
+const pressEndListeners = new Set<() => void>()
+
+/** 画面の端で追い始めた指を置いている間か（iPhone・iPad だけ。Android・PC は付けないのでいつも false） */
+export function edgePressing(): boolean {
+  return edgePress
+}
+
+/** 端で追っていた指が終わった時（フリックなら、それを渡した後）に呼ぶ関数を足す（返す関数で外す） */
+export function onEdgePressEnd(fn: () => void): () => void {
+  pressEndListeners.add(fn)
+  return () => {
+    pressEndListeners.delete(fn)
+  }
+}
+
+/** 端で追っていた指を終わりにして知らせる（追っていなければ何もしない） */
+function endEdgePress(): void {
+  if (!edgePress) return
+  edgePress = false
+  for (const fn of [...pressEndListeners]) fn()
+}
+
 /** window で画面の端からのフリックを受け取り始める（返す関数で外す） */
 export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => void {
   const now = opts.now ?? (() => performance.now())
@@ -135,6 +164,8 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
 
   const start = (e: Event) => {
     track = null
+    // 前の指の離した出来事が来なかった時も、ここで終わりにする
+    endEdgePress()
     const touches = (e as TouchesEvent).touches
     // 2本目の指が触れた時（拡大・縮小）もやめる
     if (!touches || touches.length !== 1) return
@@ -148,6 +179,7 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
       side: edge,
       w: Math.round(view.width),
       zone: edgeZonePx(),
+      sy: Math.round(win.scrollY),
       ...(view.scale !== 1 ? { scale: Math.round(view.scale * 100) / 100 } : {}),
     })
     // フォーカスのある入力欄・横にスクロールできる所の上は数えない（フォーカスの無い入力欄の上は数える。拡大している時は数えない）
@@ -163,6 +195,7 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
     side = edge
     at = now()
     track = startSwipe(t.clientX, t.clientY, at)
+    edgePress = true
     listenPressed(e.target)
   }
 
@@ -171,11 +204,15 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
     const touches = (e as TouchesEvent).touches
     if (!touches || touches.length !== 1) {
       track = null
+      endEdgePress()
       return
     }
     const t = touches[0]
     // 止まっていた時間が長ければ長押し（moveSwipe が外す。掴んでから動かす指）
     track = moveSwipe(track, t.clientX, t.clientY, now())
+    // 長押しの指（掴んでから動かす指）は、置いている間も表示中を決め直す。縦に動かし始めた指は、後から横へ払ってフリックになる
+    // ことがある（全体で 30° の内なら払い）ので、離すまで決め直さない
+    if (!track) endEdgePress()
   }
 
   function end(e: Event) {
@@ -184,6 +221,16 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
     const ev = e as TouchesEvent
     if ((ev.touches?.length ?? 0) !== 0) return
     track = null
+    // 表示中を決め直すのは、フリックを渡した後（渡す間は、指を置いた時の表示中のまま）
+    try {
+      lift(s, ev)
+    } finally {
+      endEdgePress()
+    }
+  }
+
+  /** 離した指をフリックとして渡すか決める */
+  function lift(s: SwipeTrack, ev: TouchesEvent) {
     const t = ev.changedTouches?.[0]
     if (!t) return
     const dir = endSwipe(s, t.clientX, t.clientY)
@@ -203,6 +250,7 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
       ms: Math.round(now() - s.t0),
       dir,
       result,
+      sy: Math.round(win.scrollY),
     })
     if (result !== 'flick') return
     guardUntil = now() + SWIPE_CLICK_GUARD_MS
@@ -214,6 +262,7 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
   // 端末が指を取った（アプリの切り替え・通知を引き出す時など）
   function cancel() {
     track = null
+    endEdgePress()
   }
 
   // React の onClick より先に打ち消す（window の捕まえる段）。離した所から離れた click は、払った指の物ではない
@@ -233,6 +282,8 @@ export function installEdgeFlick(win: Window, opts: EdgeFlickOptions): () => voi
   win.addEventListener('click', click, true)
   return () => {
     listenPressed(null)
+    track = null
+    endEdgePress()
     win.removeEventListener('touchstart', start, CAPTURE)
     win.removeEventListener('touchmove', move, CAPTURE)
     win.removeEventListener('touchend', end, CAPTURE)

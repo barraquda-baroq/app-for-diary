@@ -4,7 +4,10 @@
 // そのリストの中にあった時だけそのリストの畳む・開くボタンへ）、そのリストの入力欄の打ちかけを捨てる（変換の途中でも決めずに。ほかの
 // リストの打ちかけと、ほかの畳み方の打ちかけは残る）。履歴は動かさず、
 // 「進む」は何もせず、■25（もう一度［戻る］で閉じる）も構えない。畳んだ後・カレンダーを見ている時は今までどおり（モードを回す・
-// 閉じるかを聞く）。iPhone・iPad で打っている間（入力欄・行の中で直している欄にフォーカスがある間）のフリックは、打っていた物を
+// 閉じるかを聞く）。見ているリストは、切り替えの列の下線（表示中）と同じで、見えている所にいちばん大きく見えている区切り（3.5）:
+// 見出しを指（PC はホイール）で4分の1ほど下まで戻しても・2つ開いていて下の方が大きく見えていても、そのリストを畳む。iPhone で
+// 払う指の縦の動きにページがついて動いても、指を置いた時の物を畳む。切り替えの列で短いリストへ移った後は、行のチェックを押しても
+// ページが動くまでそのリストを畳む（22. の「段階3の2回目の答えの結合の版（c36306b）を試した答え」）。iPhone・iPad で打っている間（入力欄・行の中で直している欄にフォーカスがある間）のフリックは、打っていた物を
 // やめて欄から外すだけで、畳むのは次のフリック（■36。e2e/typing-flick.spec.ts）。リストの［詳しく］は L では右の列の上のパネル、
 // S・M では下からのシートで、「戻る」・フリック・Esc・外を押す・［×］で閉じ、読み込み直すと開き直し、幅を替えても閉じない。
 // iPhone は Chromium に iPhone の UA（ブラウザの履歴は1つのまま: history.length が開いた時のまま・積む・戻る・進むを一度も呼ばない）。
@@ -13,6 +16,7 @@
 // リストの行・「…」の［詳しく］・［予定にする］が要るテストは、先にその行が出ていることを確かめる（出ていなければ失敗にする。行は
 // 各リストの中身が出す）
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
+import type { AppData, Item } from '../src/domain/types'
 import { EDGE_ZONE_CHOICES, EDGE_ZONE_PX } from '../src/features/calendar/common/swipe'
 import { FOLD_MS } from '../src/features/lists/listInfo'
 import { EDGE_ZONE_KEY } from '../src/history/edgeZone'
@@ -22,6 +26,8 @@ import {
   collectDiagnosticsOnFailure,
   E2E_NOW,
   edgeFlick,
+  edgeFlickDrifting,
+  fingerScroll,
   goBack,
   goForward,
   historyCalls,
@@ -808,3 +814,274 @@ test.describe('S3 Android: リストのメニュー・小窓を開いている�
     })
   }
 })
+
+// ---------- 表示中（切り替えの列の下線。3.5）: 見えている高さがいちばん大きい区切り・払う指でページが動いても指を置いた時の物 ----------
+
+/** 見えている所（切り替えの列の下の端から、画面の下の端まで） */
+const viewBand = (page: Page) =>
+  page.evaluate(() => {
+    const top = document.querySelector('[data-testid="top-switcher"]')!.getBoundingClientRect().bottom
+    const bottom = Math.max(window.innerHeight, document.documentElement.clientHeight)
+    return { top, bottom, height: bottom - top }
+  })
+
+/** 区切りごとの、見えている所に見えている高さ（calendar・routine・task・favorite） */
+const seenHeights = (page: Page) =>
+  page.evaluate(() => {
+    const top = document.querySelector('[data-testid="top-switcher"]')!.getBoundingClientRect().bottom
+    const bottom = Math.max(window.innerHeight, document.documentElement.clientHeight)
+    const keys = ['calendar', 'routine', 'task', 'favorite']
+    return Object.fromEntries(
+      Array.from(document.querySelectorAll('.top-pane')).map((el, i) => {
+        const r = el.getBoundingClientRect()
+        return [keys[i], Math.round(Math.max(0, Math.min(r.bottom, bottom) - Math.max(r.top, top)))]
+      }),
+    ) as Record<'calendar' | ListName, number>
+  })
+
+/** そのリストの見出しの上の端（画面の上から） */
+const headTopOf = (page: Page, list: ListName) =>
+  listSection(page, list)
+    .locator('.list-head')
+    .first()
+    .evaluate((e) => e.getBoundingClientRect().top)
+
+/**
+ * 切り替えの列で移った後、見出しを見えている所の4分の1ほど下まで戻す（指。PC はホイール。どちらも切り替えの列で移った後の固定を
+ * 外す）。前の決め方では、見出しが切り替えの列のすぐ下に無いので、上の区切りが表示中になる所
+ */
+async function quarterDown(page: Page, list: ListName, via: 'finger' | 'wheel' = 'finger') {
+  const band = await viewBand(page)
+  const dy = Math.round(band.top + band.height / 4 - (await headTopOf(page, list)))
+  if (via === 'wheel') {
+    await page.mouse.move((page.viewportSize()?.width ?? 800) / 2, band.top + band.height / 2)
+    await page.mouse.wheel(0, -dy)
+  } else await fingerScroll(page, dy)
+  await scrollSettled(page)
+  const top = (await headTopOf(page, list)) - band.top
+  expect(top, '見出しは切り替えの列のすぐ下より十分下').toBeGreaterThan(band.height / 8)
+  expect(top).toBeLessThan(band.height / 2)
+}
+
+test.describe(
+  'S3 表示中のリストを畳む: 見えている高さがいちばん大きい区切り（Chromium に iPhone の UA。3.5・■34）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA })
+
+    for (const drift of [24, 80]) {
+      test(`切り替えの列で Task List へ移ってすぐ、払う指が下へ ${drift}px 逸れてページがついて動いても（iPhone の WebKit）、Task List を畳む（モードは回さない）`, async ({
+        page,
+      }) => {
+        await openLists(page, MONTH)
+        await showList(page, 'task')
+        const y = await page.evaluate(() => window.scrollY)
+        await edgeFlickDrifting(page, 'left', drift)
+        expect(await page.evaluate(() => window.scrollY), 'ページは払う指についていった').toBeLessThan(y - drift / 2)
+        await expectCollapsed(page, 'task', true)
+        await expect(page.getByTestId('view-month')).toBeVisible()
+        expect(await hashOf(page)).toBe(MONTH)
+      })
+    }
+
+    test('切り替えの列で移った後、見出しを指で4分の1ほど下まで戻しても、下線は Task List のままで、払うと Task List を畳む（モードは回さない）', async ({
+      page,
+    }) => {
+      await openLists(page, MONTH)
+      await showList(page, 'task')
+      await quarterDown(page, 'task')
+      await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
+      await edgeFlick(page, 'left')
+      await expectCollapsed(page, 'task', true)
+      await expect(page.getByTestId('view-month')).toBeVisible()
+    })
+
+    test('Routine List と Task List を両方開いて、上に Routine List の終わりが見えていても、Task List の方が大きく見えていれば、払うと Task List を畳み、Routine List は開いたまま', async ({
+      page,
+    }) => {
+      await openLists(page, MONTH)
+      await showList(page, 'routine')
+      await showList(page, 'task')
+      await fingerScroll(page, 150)
+      await scrollSettled(page)
+      const seen = await seenHeights(page)
+      expect(seen.routine, JSON.stringify(seen)).toBeGreaterThan(40)
+      expect(seen.task, JSON.stringify(seen)).toBeGreaterThan(seen.routine)
+      await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
+      await edgeFlick(page, 'right')
+      await expectCollapsed(page, 'task', true)
+      await expectCollapsed(page, 'routine', false)
+      await expect(page.getByTestId('view-month')).toBeVisible()
+    })
+
+    test('カレンダーと Task List がほぼ半分ずつ見えている時に、払う指が下へ逸れてページが動き、カレンダーの方が大きく見えるようになっても、指を置いた時の表示中（Task List）を畳む', async ({
+      page,
+    }) => {
+      await openLists(page, MONTH)
+      await showList(page, 'task')
+      await fingerScroll(page, 120)
+      // 上へ 1px ずつ戻して、Task List がほかのどれより 20px だけ大きく見えている所へ
+      await page.evaluate(() => {
+        const top = document.querySelector('[data-testid="top-switcher"]')!.getBoundingClientRect().bottom
+        const bottom = Math.max(window.innerHeight, document.documentElement.clientHeight)
+        const panes = Array.from(document.querySelectorAll('.top-pane'))
+        const seen = (el: Element) => {
+          const r = el.getBoundingClientRect()
+          return Math.max(0, Math.min(r.bottom, bottom) - Math.max(r.top, top))
+        }
+        const task = panes[2]
+        for (let i = 0; i < 1000; i++) {
+          if (seen(task) - Math.max(...panes.filter((p) => p !== task).map(seen)) <= 20) break
+          window.scrollBy({ top: -1, behavior: 'instant' })
+        }
+      })
+      await scrollSettled(page)
+      const seen = await seenHeights(page)
+      expect(seen.task - seen.calendar, JSON.stringify(seen)).toBeGreaterThan(10)
+      expect(seen.task - seen.calendar, JSON.stringify(seen)).toBeLessThanOrEqual(21)
+      await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
+      // 指が下へ 40px 逸れると、ページは 36px ほどついて動き、カレンダーの方が大きく見える所になる
+      await edgeFlickDrifting(page, 'left', 40)
+      await expectCollapsed(page, 'task', true)
+      await expect(page.getByTestId('view-month')).toBeVisible()
+      const after = await seenHeights(page)
+      expect(after.calendar, JSON.stringify(after)).toBeGreaterThan(seen.calendar + 20)
+    })
+
+    test('いちばん上で見出しの［▾］で開いたリストが下に見えていても、カレンダーの方が大きく見えていれば、下線はカレンダーで、払うとモードを回す（リストは開いたまま。今までどおり）', async ({
+      page,
+    }) => {
+      await openLists(page, MONTH)
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+      await listFold(page, 'routine').tap()
+      await expectCollapsed(page, 'routine', false)
+      await scrollSettled(page)
+      const seen = await seenHeights(page)
+      expect(seen.calendar, JSON.stringify(seen)).toBeGreaterThan(seen.routine)
+      expect(seen.routine).toBeGreaterThan(0)
+      await expect(page.getByTestId('top-jump-calendar')).toHaveAttribute('aria-current', 'true')
+      await edgeFlick(page, 'left')
+      await expect(page.getByTestId('view-week')).toBeVisible()
+      await expectCollapsed(page, 'routine', false)
+    })
+  },
+)
+
+test.describe('S3 表示中のリストを畳む（Pixel 7 のタブの［戻る］。3.5・■34）', { tag: ['@s'] }, () => {
+  test('Task List の見出しを指で4分の1ほど下まで戻した時の［戻る］も、聞かずに Task List を畳む（閉じるかは聞かない）', async ({
+    page,
+  }) => {
+    await openLists(page, MONTH)
+    await showList(page, 'task')
+    await quarterDown(page, 'task')
+    await goBack(page)
+    await expectCollapsed(page, 'task', true)
+    await expect(closeDialog(page)).toHaveCount(0)
+  })
+})
+
+test.describe('S3 表示中のリストを畳む（M の幅の PC のブラウザの戻る。3.5・■34）', { tag: ['@pc'] }, () => {
+  test('Task List の見出しをホイールで4分の1ほど下まで戻した時の「戻る」も、Task List を畳む（閉じるかは聞かない）', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 900 })
+    await openLists(page, MONTH)
+    await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+    await showList(page, 'task')
+    await quarterDown(page, 'task', 'wheel')
+    await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
+    await goBack(page)
+    await expectCollapsed(page, 'task', true)
+    await expect(closeDialog(page)).toHaveCount(0)
+  })
+})
+
+test.describe('S3 表示中のリストを畳む（タブレットの［戻る］。3.5・■34）', { tag: ['@m'] }, () => {
+  test('Task List の見出しを指で4分の1ほど下まで戻した時の［戻る］も、聞かずに Task List を畳む', async ({ page }) => {
+    await openLists(page, MONTH)
+    await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+    await showList(page, 'task')
+    await quarterDown(page, 'task')
+    await goBack(page)
+    await expectCollapsed(page, 'task', true)
+    await expect(closeDialog(page)).toHaveCount(0)
+  })
+})
+
+// ---------- 切り替えの列で短いリストへ移った後: ページが動くまでは押した物のまま（3.5） ----------
+
+/** Routine List は1件だけ、Task List は作り物より 30件多い（短いリストのすぐ下に、大きく開いたリスト） */
+function shortAboveLong(): Partial<AppData> {
+  const base = listData()
+  const t0 = base.items[LIST_IDS.printDocs]
+  const items: Record<string, Item> = {}
+  for (let i = 0; i < 30; i++) {
+    const id = `more-t-${i}`
+    items[id] = {
+      ...t0,
+      id,
+      title: `書類の整理 ${i + 1}`,
+      order: t0.order + 1000 + i,
+      createdAt: t0.createdAt + 1000 + i,
+      updatedAt: t0.updatedAt + 1000 + i,
+    }
+  }
+  return { routines: { [LIST_IDS.stretch]: base.routines[LIST_IDS.stretch] }, routineChecks: {}, items }
+}
+
+/**
+ * Task List を開いてから、切り替えの列で1件だけの Routine List へ移る（下の Task List の方が大きく見えている）。Routine List の行の
+ * チェックを押して（ページは動かない）も、下線は Routine List のまま
+ */
+async function jumpToShortThenCheck(page: Page, press: 'tap' | 'click') {
+  await openLists(page, MONTH, { extra: shortAboveLong() })
+  await showList(page, 'task')
+  await showList(page, 'routine')
+  const seen = await seenHeights(page)
+  expect(seen.task, JSON.stringify(seen)).toBeGreaterThan(seen.routine)
+  const y = await page.evaluate(() => window.scrollY)
+  const check = page.getByTestId(listTestIds.rowCheck('routine', LIST_IDS.stretch))
+  if (press === 'tap') await check.tap()
+  else await check.click()
+  await afterFold(page)
+  await scrollSettled(page)
+  expect(await page.evaluate(() => window.scrollY), 'ページは動かない').toBe(y)
+  await expect(page.getByTestId('top-jump-routine')).toHaveAttribute('aria-current', 'true')
+}
+
+test.describe(
+  'S3 切り替えの列で短いリストへ移った後、行を押してもページが動くまでは下線はそのリストで、そのリストを畳む（Chromium に iPhone の UA 440×956。3.5・■34）',
+  { tag: ['@s'] },
+  () => {
+    test.use({ userAgent: IPHONE_UA, viewport: { width: 440, height: 956 } })
+
+    test('1件だけの Routine List へ移って行のチェックを押した後に払うと、下の大きく開いた Task List でなく Routine List を畳む', async ({
+      page,
+    }) => {
+      await jumpToShortThenCheck(page, 'tap')
+      await edgeFlick(page, 'left')
+      await expectCollapsed(page, 'routine', true)
+      await expectCollapsed(page, 'task', false)
+      await expect(page.getByTestId('view-month')).toBeVisible()
+      expect(await hashOf(page)).toBe(MONTH)
+    })
+  },
+)
+
+test.describe(
+  'S3 切り替えの列で短いリストへ移った後（M の幅の PC 800×1200 のブラウザの戻る。3.5・■34）',
+  { tag: ['@pc'] },
+  () => {
+    test('1件だけの Routine List へ移って行のチェックを押した後の「戻る」は、下の大きく開いた Task List でなく Routine List を畳む（閉じるかは聞かない）', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 800, height: 1200 })
+      await jumpToShortThenCheck(page, 'click')
+      await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+      await goBack(page)
+      await expectCollapsed(page, 'routine', true)
+      await expectCollapsed(page, 'task', false)
+      await expect(closeDialog(page)).toHaveCount(0)
+    })
+  },
+)

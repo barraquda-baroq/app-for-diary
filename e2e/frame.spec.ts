@@ -1,9 +1,12 @@
 // 画面の枠とログインの画面の E2E（docs/SPEC.md の 2.5・3.・21. の段階0）: ログインの画面 → 空のトップ画面
 // （ヘッダー・カレンダーの操作の列・右の列の3つのリスト・スマホの積み方と切り替えの列）。カレンダーの行き先・履歴・高さ・
 // 小さな画面（段階2）は e2e/calendar-frame.spec.ts。
-// ログインした状態は、テストの時だけ効く印（localStorage の diary-studio:test-auth。src/features/login/testAuth.ts）で作る
+// ログインした状態は、テストの時だけ効く印（localStorage の diary-studio:test-auth。src/features/login/testAuth.ts）で作る。
+// スマホの切り替えの列の下線（表示中）は、見えている所にいちばん大きく見えている区切り（3.5。指でスクロールした時・見出しの［▾］で
+// 開いた時。データは作り物の e2e/fixtures/listData.ts）
 import { expect, test, type Page } from '@playwright/test'
-import { darkSurfaces, noHorizontalScroll, tapSize } from './helpers'
+import { darkSurfaces, fingerScroll, noHorizontalScroll, tapSize } from './helpers'
+import { listFold, openLists, pageScrollStill, expectCollapsed } from './listHelpers'
 import { firebaseConfigIsPlaceholder } from '../src/sync/firebaseConfig'
 
 const PREFS_KEY = 'diary-studio:prefs'
@@ -312,5 +315,74 @@ test.describe('スマホ（S）の並べ方（3.5・3.6）', { tag: ['@pc', '@s'
     await expect(page.getByTestId('list-task')).toHaveCount(0)
     await page.getByTestId('mim-back').click()
     await expect(page.getByTestId('top-switcher')).toBeVisible()
+  })
+})
+
+test.describe('スマホ（S）の切り替えの列の下線（表示中。3.5）', { tag: ['@s'] }, () => {
+  /** 区切りごとに見えている所（切り替えの列の下の端から画面の下の端まで）に見えている高さと、下線のある所 */
+  const shares = (page: Page) =>
+    page.evaluate(() => {
+      const top = document.querySelector('[data-testid="top-switcher"]')!.getBoundingClientRect().bottom
+      const bottom = Math.max(window.innerHeight, document.documentElement.clientHeight)
+      const keys = ['calendar', 'routine', 'task', 'favorite']
+      const seen = Array.from(document.querySelectorAll('.top-pane')).map((el, i) => {
+        const r = el.getBoundingClientRect()
+        return { key: keys[i], seen: Math.max(0, Math.min(r.bottom, bottom) - Math.max(r.top, top)) }
+      })
+      const current = document.querySelector<HTMLElement>('.top-switcher-btn[aria-current="true"]')?.dataset.testid
+      return { seen, current: current?.replace('top-jump-', '') ?? null, band: bottom - top }
+    })
+
+  test('指でスクロールすると、下線は次の区切りが見えている所でいちばん大きく見えるようになった所（2つなら半分より多くを占めた所）で移る（見出しが切り替えの列のすぐ下に来た所ではない）', async ({
+    page,
+  }) => {
+    await openLists(page, '/month/2026-11')
+    await page.getByTestId('top-jump-task').click()
+    await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
+    await page.waitForTimeout(400)
+    await pageScrollStill(page)
+    const passed = new Set<string>()
+    // 指を下へ少しずつ動かし、Task List の見出しを下ろしていく（上のカレンダーが少しずつ大きく見える）
+    for (let i = 0; i < 10; i++) {
+      await fingerScroll(page, 60)
+      await expect
+        .poll(async () => {
+          const { seen, current } = await shares(page)
+          const sorted = [...seen].sort((a, b) => b.seen - a.seen)
+          // いちばん大きく見えている物（同じほどなら上の物か、どちらでも）
+          const ok = sorted[0].seen - sorted[1].seen < 2 ? [sorted[0].key, sorted[1].key] : [sorted[0].key]
+          return ok.includes(current ?? '') ? 'ok' : JSON.stringify({ seen, current })
+        })
+        .toBe('ok')
+      const { current } = await shares(page)
+      if (current) passed.add(current)
+    }
+    // Task List の見出しが切り替えの列のすぐ下から離れても、しばらくは Task List で、カレンダーの方が大きく見えるとカレンダーへ移る
+    expect([...passed]).toEqual(['task', 'calendar'])
+  })
+
+  test('見出しの［▾］で開いて（スクロールせずに）そのリストがいちばん大きく見えるようになると、下線はそのリストへ移る', async ({
+    page,
+  }) => {
+    await openLists(page, '/month/2026-11')
+    for (const list of ['favorite', 'routine'] as const) {
+      await page.getByTestId(`top-jump-${list}`).click()
+      await expect(page.getByTestId(`top-jump-${list}`)).toHaveAttribute('aria-current', 'true')
+      await page.waitForTimeout(400)
+      await pageScrollStill(page)
+    }
+    // 指で Task List（畳んだ見出し）を画面の上から 300px ほどの所へ: 上に Routine List の終わり、下に Favorite List が見えている
+    const taskTop = () => page.getByTestId('list-task').evaluate((e) => e.getBoundingClientRect().top)
+    await fingerScroll(page, Math.round(300 - (await taskTop())))
+    await pageScrollStill(page)
+    expect(await taskTop()).toBeGreaterThan(200)
+    expect(await taskTop()).toBeLessThan(420)
+    await expect.poll(async () => (await shares(page)).current).toBe('favorite')
+    const y = await page.evaluate(() => window.scrollY)
+    await listFold(page, 'task').tap()
+    await expectCollapsed(page, 'task', false)
+    await page.waitForTimeout(400)
+    expect(await page.evaluate(() => window.scrollY)).toBe(y)
+    await expect(page.getByTestId('top-jump-task')).toHaveAttribute('aria-current', 'true')
   })
 })

@@ -1,11 +1,13 @@
 // トップ画面（docs/SPEC.md の 3.1〜3.7）: ヘッダー、L の並べ方（カレンダーの領域と右の列）、S・M の積み方と切り替えの列、
 // 右の列の3つのリストの見出し・畳む・入力欄、カレンダーの行き先と操作の列（#/ の置き換え・モードの切り替えも ‹ › 今日 も積まずに
-// 置き換える（3.1）・見ている日を引き継ぐ・lastMode）、MIM の仮の画面への切り替え
+// 置き換える（3.1）・見ている日を引き継ぐ・lastMode）、MIM の仮の画面への切り替え。S・M の表示中（切り替えの列の下線）の決め方
+// （見えている高さ・打っていた所に留める・画面の端に指を置いている間は決め直さない。3.5）は、区切りの位置を仮に決めて確かめる
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { routes } from '../../App'
+import { installEdgeFlick } from '../../history/edgeFlick'
 import {
   DEFAULT_PREFS,
   initialCalendarUi,
@@ -14,14 +16,17 @@ import {
   usePrefs,
   useStackedLists,
   useToasts,
+  type PaneKey,
 } from '../../store/uiStore'
 import { getData } from '../../store/appStore'
 import { useSync } from '../../sync/controller'
+import { resizeObserved } from '../../test/renderCalendar'
 import { setTestWidth, TEST_WIDTHS } from '../../test/width'
 import { resetListDraftsForTests } from '../lists/common/listDraft'
 import { draftKey } from '../lists/common/listInputModel'
 import { ListSection } from '../lists/common/ListSection'
 import { RoutineAllButton } from '../lists/routine/RoutineAllToggle'
+import { holdShown } from './stackedFold'
 
 const saved = () => JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as { collapsed?: Record<string, unknown> } | null
 
@@ -475,5 +480,396 @@ describe('S・M の並べ方（3.5・3.6）', () => {
     expect(within(screen.getByTestId('calendar-area')).getByTestId('mim-placeholder')).toBeTruthy()
     expect(screen.getByTestId('top-switcher')).toBeTruthy()
     expect(screen.getByTestId('list-task')).toBeTruthy()
+  })
+})
+
+describe('S・M の表示中（切り替えの列の下線。3.5）: 見えている高さ・打っていた所に留める・端に指を置いている間', () => {
+  type Rects = Partial<Record<PaneKey, [number, number]>>
+  const PANE_ORDER: PaneKey[] = ['calendar', 'routine', 'task', 'favorite']
+  /** 今の区切りの縦の位置（画面の上からの [上, 下]） */
+  let rects: Rects = {}
+  const restores: (() => void)[] = []
+  afterEach(() => {
+    for (const r of restores.splice(0)) r()
+    vi.restoreAllMocks()
+  })
+
+  /** 画面の高さ（956）・切り替えの列の下の端（92）・区切りの位置を仮に決める（jsdom は 0） */
+  function fakeLayout(initial: Rects) {
+    rects = initial
+    const inner = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 956 })
+    restores.push(() => {
+      if (inner) Object.defineProperty(window, 'innerHeight', inner)
+    })
+    const switcher = screen.getByTestId('top-switcher')
+    vi.spyOn(switcher, 'getBoundingClientRect').mockImplementation(() => ({ top: 52, bottom: 92, height: 40 }) as DOMRect)
+    const panes = Array.from(screen.getByTestId('top-page').querySelectorAll<HTMLElement>('.top-pane'))
+    panes.forEach((el, i) => {
+      const key = PANE_ORDER[i]
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        const [top, bottom] = rects[key] ?? [0, 0]
+        return { top, bottom, height: bottom - top, y: top, x: 0, left: 0, right: 0, width: 0 } as DOMRect
+      })
+    })
+  }
+
+  /** 次の描画まで待つ（表示中は次の描画の前に決める） */
+  const frame = () =>
+    act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)))
+    })
+  const scrolled = async () => {
+    act(() => {
+      window.dispatchEvent(new Event('scroll'))
+    })
+    await frame()
+  }
+  /** 下線のある所（aria-current） */
+  const underlined = () => PANE_ORDER.filter((k) => screen.getByTestId(`top-jump-${k}`).getAttribute('aria-current') === 'true')
+
+  /** 指の出来事（jsdom には Touch が無いので、座標だけを持たせる） */
+  function touch(type: string, x: number, y: number, down: boolean) {
+    const ev = new Event(type, { bubbles: true, cancelable: true })
+    const point = { clientX: x, clientY: y }
+    Object.defineProperty(ev, 'touches', { value: down ? [point] : [] })
+    Object.defineProperty(ev, 'changedTouches', { value: [point] })
+    act(() => {
+      document.body.dispatchEvent(ev)
+    })
+  }
+
+  it('スクロールすると、見えている所（切り替えの列の下の端から画面の下の端まで）に見えている高さがいちばん大きい区切りを表示中にする（見出しが切り替えの列のすぐ下に来る前でも）', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    fakeLayout({ calendar: [108, 540], routine: [564, 1169], task: [1193, 1239], favorite: [1263, 1309] })
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    // 見出しの［▾］で開いて打った後のキーボードの送りで、Routine List の見出しが画面の真ん中ほど（前の決め方はカレンダー）
+    rects = { calendar: [5, 437], routine: [461, 1066], task: [1090, 1136], favorite: [1160, 1206] }
+    await scrolled()
+    expect(underlined()).toEqual(['routine'])
+    expect(useStackedLists.getState().shown).toBe('routine')
+    // Routine List と Task List が開いていて、Task List の見出しが4分の1ほど下（前の決め方は上の Routine List）
+    rects = { calendar: [-1400, -900], routine: [-876, 284], task: [308, 1400], favorite: [1424, 1470] }
+    await scrolled()
+    expect(underlined()).toEqual(['task'])
+  })
+
+  it('見出しの［▾］で開いて（スクロールせずに）区切りの大きさが替わった時も、決め直す', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    fakeLayout({ calendar: [-200, 600], routine: [624, 670], task: [694, 740], favorite: [764, 810] })
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    rects = { calendar: [-200, 232], routine: [256, 1400], task: [1424, 1470], favorite: [1494, 1540] }
+    const stack = screen.getByTestId('top-page').querySelector('.top-stack')!
+    act(() => resizeObserved(412, 2000, stack))
+    await frame()
+    expect(underlined()).toEqual(['routine'])
+  })
+
+  it('打っている間のフリックでやめた時（holdShown）は、打っていた所を表示中にし（ページは動かさない）、スクロール・大きさが替わっても、次に触れてページが動くまでそのまま', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    const scrollTo = vi.fn()
+    const saved = window.scrollTo
+    window.scrollTo = scrollTo as typeof window.scrollTo
+    restores.push(() => {
+      window.scrollTo = saved
+    })
+    act(() => holdShown('task'))
+    expect(underlined()).toEqual(['task'])
+    expect(useStackedLists.getState().shown).toBe('task')
+    await scrolled()
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    await frame()
+    act(() => resizeObserved(412, 2000, screen.getByTestId('top-page').querySelector('.top-stack')!))
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    expect(scrollTo).not.toHaveBeenCalled()
+    // 次に画面に触れて（指）ページが動くと、見えている高さで決め直す
+    touch('touchstart', 200, 500, true)
+    touch('touchend', 200, 400, false)
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(100)
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+  })
+
+  it('打っていた所が見えている所の外にある時は留めない（今の表示中のまま）', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [1000, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    act(() => holdShown('task'))
+    await frame()
+    expect(underlined()).toEqual(['calendar'])
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+  })
+
+  it('画面の端に指を置いている間（iPhone・iPad の端からのフリック）は、ページが動いても決め直さず、フリックは指を置いた時の表示中で決め、離した後に決め直す。端でない指は今までどおり', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const shownAtFlick: string[] = []
+    const uninstall = installEdgeFlick(window, { flick: () => shownAtFlick.push(useStackedLists.getState().shown) })
+    restores.push(uninstall)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    // 左の端に指を置き、払う指でページが動いた（Task List の方が大きく見えるようになった）
+    touch('touchstart', 3, 500, true)
+    rects = { calendar: [-100, 332], routine: [356, 402], task: [426, 1200], favorite: [1224, 1270] }
+    touch('touchmove', 40, 510, true)
+    await scrolled()
+    touch('touchmove', 100, 520, true)
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    touch('touchend', 150, 520, false)
+    expect(shownAtFlick).toEqual(['calendar'])
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    // 端でない所の指は、置いている間も決め直す
+    touch('touchstart', 200, 500, true)
+    rects = { calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] }
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    touch('touchend', 200, 400, false)
+  })
+
+  it('S の全面の MIM では留めない（表示中はカレンダーのまま）', async () => {
+    renderAt('/mim', TEST_WIDTHS.S)
+    act(() => holdShown('task'))
+    await frame()
+    expect(useStackedLists.getState().shown).toBe('calendar')
+    expect(screen.queryByTestId('top-switcher')).toBeNull()
+  })
+
+  /** ページの縦の位置を仮に決める（jsdom はいつも 0） */
+  function fakeScrollY(y: number) {
+    const spy = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(y)
+    return (next: number) => spy.mockReturnValue(next)
+  }
+  /** window.scrollTo を控える（jsdom には無い） */
+  function spyScrollTo() {
+    const scrollTo = vi.fn()
+    const saved = window.scrollTo
+    window.scrollTo = scrollTo as typeof window.scrollTo
+    restores.push(() => {
+      window.scrollTo = saved
+    })
+    return scrollTo
+  }
+
+  it.each(['jump', 'typed'] as const)(
+    '留めた後（%s）に画面に触れても、ページが動くまでは、区切りの大きさ（行を済みにした・続きを開いた）・画面の大きさが替わってもそのまま（短いリストへ移って、下に大きく開いたリストがあっても）。ページが動くと見えている高さで決め直す',
+    async (how) => {
+      const user = userEvent.setup()
+      renderAt('/month/2026-11', TEST_WIDTHS.S)
+      spyScrollTo()
+      const moveTo = fakeScrollY(460)
+      // Routine List（1件・401px）へ移った所。下の Task List（30件ほど）の方が大きく見えている（427px）
+      fakeLayout({ calendar: [-340, 80], routine: [104, 505], task: [529, 2400], favorite: [2424, 2470] })
+      if (how === 'jump') await user.click(screen.getByTestId('top-jump-routine'))
+      else act(() => holdShown('routine'))
+      await frame()
+      expect(underlined()).toEqual(['routine'])
+      // 行のチェックを指で押した（ページは動かない）。済みにした行が動いて、Routine List の大きさが替わった
+      touch('touchstart', 200, 300, true)
+      touch('touchend', 200, 300, false)
+      rects = { calendar: [-340, 80], routine: [104, 470], task: [494, 2365], favorite: [2389, 2435] }
+      act(() => resizeObserved(440, 2800, screen.getByTestId('top-page').querySelector('.top-stack')!))
+      await frame()
+      expect(underlined()).toEqual(['routine'])
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      await frame()
+      // 1px に満たない動き（丸め）はページが動いたとみなさない
+      moveTo(460.5)
+      await scrolled()
+      expect(underlined()).toEqual(['routine'])
+      expect(useStackedLists.getState().shown).toBe('routine')
+      // ページが動いた（10px 下へ）: 見えている高さで決め直す（下の Task List）
+      moveTo(470)
+      rects = { calendar: [-350, 70], routine: [94, 460], task: [484, 2355], favorite: [2379, 2425] }
+      await scrolled()
+      expect(underlined()).toEqual(['task'])
+    },
+  )
+
+  it('留めた後に画面に触れて、見出しの［▾］でリストを開け閉めした時は（ページが動かなくても）、見えている高さで決め直す。切り替えの列で畳んでいるリストへ移って開いた時は、押した物のまま', async () => {
+    const user = userEvent.setup()
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    spyScrollTo()
+    fakeLayout({ calendar: [108, 460], routine: [484, 530], task: [554, 600], favorite: [624, 670] })
+    await user.click(screen.getByTestId('top-jump-calendar'))
+    await frame()
+    expect(underlined()).toEqual(['calendar'])
+    // 見出しの［▾］を押して Routine List を開く（Routine List の方が大きく見える）
+    touch('touchstart', 200, 510, true)
+    touch('touchend', 200, 510, false)
+    rects = { calendar: [108, 460], routine: [484, 1400], task: [1424, 1470], favorite: [1494, 1540] }
+    act(() => useStackedLists.getState().setCollapsed('routine', false))
+    act(() => resizeObserved(440, 2000, screen.getByTestId('top-page').querySelector('.top-stack')!))
+    await frame()
+    expect(underlined()).toEqual(['routine'])
+    // 切り替えの列で畳んでいる Task List へ移る（開くので大きさが替わるが、押した物のまま）
+    await user.click(screen.getByTestId('top-jump-task'))
+    rects = { calendar: [-1000, -568], routine: [-544, 292], task: [316, 1400], favorite: [1424, 1470] }
+    act(() => resizeObserved(440, 2400, screen.getByTestId('top-page').querySelector('.top-stack')!))
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    expect(useStackedLists.getState().collapsed.task).toBe(false)
+  })
+
+  it('打っていた所に留めた後、画面の端に触れただけ・短すぎて払いにならなかった指（ページは動かない）では外さない（次の払いで、打っていた所を畳む）', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const shownAtFlick: string[] = []
+    const uninstall = installEdgeFlick(window, { flick: () => shownAtFlick.push(useStackedLists.getState().shown) })
+    restores.push(uninstall)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    act(() => holdShown('task'))
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    // 端に触れただけ
+    touch('touchstart', 3, 500, true)
+    touch('touchend', 3, 500, false)
+    await frame()
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    // 短すぎる払い（40px）
+    touch('touchstart', 3, 500, true)
+    touch('touchmove', 20, 502, true)
+    touch('touchmove', 40, 503, true)
+    touch('touchend', 40, 503, false)
+    await frame()
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    expect(shownAtFlick).toEqual([])
+    // 次の払いは、打っていた所（Task List）で決める
+    touch('touchstart', 3, 500, true)
+    for (const x of [30, 60, 105]) touch('touchmove', x, 500, true)
+    touch('touchend', 150, 500, false)
+    expect(shownAtFlick).toEqual(['task'])
+  })
+
+  it('打っていた所に留めた後、払い始めの 24px が縦に寄っていても払いになった指は、打っていた所で決める（置いている間は決め直さない）', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const shownAtFlick: string[] = []
+    const uninstall = installEdgeFlick(window, { flick: () => shownAtFlick.push(useStackedLists.getState().shown) })
+    restores.push(uninstall)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    act(() => holdShown('task'))
+    await frame()
+    touch('touchstart', 3, 500, true)
+    // 初めの 27px は水平から 68°（縦に動かし始めた形）
+    touch('touchmove', 13, 525, true)
+    await frame()
+    touch('touchmove', 100, 535, true)
+    await frame()
+    touch('touchmove', 160, 540, true)
+    // 全体は 14°（払い）
+    touch('touchend', 160, 540, false)
+    expect(shownAtFlick).toEqual(['task'])
+  })
+
+  it('払い始めが縦に寄っていて、置いている間に指でページが動いて大きく見える物が替わっても、払いは指を置いた時の表示中で決め、離した後に決め直す', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const shownAtFlick: string[] = []
+    const uninstall = installEdgeFlick(window, { flick: () => shownAtFlick.push(useStackedLists.getState().shown) })
+    restores.push(uninstall)
+    const moveTo = fakeScrollY(300)
+    fakeLayout({ calendar: [-100, 332], routine: [356, 402], task: [426, 1200], favorite: [1224, 1270] })
+    await scrolled()
+    expect(underlined()).toEqual(['task'])
+    touch('touchstart', 3, 500, true)
+    touch('touchmove', 13, 525, true)
+    // 払う指についてページが動き、カレンダーの方が大きく見えるようになった
+    moveTo(92)
+    rects = { calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] }
+    await scrolled()
+    touch('touchmove', 100, 535, true)
+    await frame()
+    expect(underlined()).toEqual(['task'])
+    touch('touchend', 160, 540, false)
+    expect(shownAtFlick).toEqual(['task'])
+    await frame()
+    expect(underlined()).toEqual(['calendar'])
+  })
+
+  it('端で置いた指の離した出来事が来ず、その間にページが動いた時は、次に端に指を置いた時、置く前に決め直す（次の払いは、その時に見えている物で決める）', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const shownAtFlick: string[] = []
+    const uninstall = installEdgeFlick(window, { flick: () => shownAtFlick.push(useStackedLists.getState().shown) })
+    restores.push(uninstall)
+    const moveTo = fakeScrollY(0)
+    fakeLayout({ calendar: [108, 540], routine: [564, 610], task: [634, 1400], favorite: [1424, 1470] })
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
+    // 離した出来事が来ない指
+    touch('touchstart', 3, 500, true)
+    moveTo(808)
+    rects = { calendar: [-700, -268], routine: [-244, -198], task: [-174, 1200], favorite: [1224, 1270] }
+    await scrolled()
+    await frame()
+    expect(underlined()).toEqual(['calendar'])
+    // 次の指
+    touch('touchstart', 3, 500, true)
+    for (const x of [30, 60, 105]) touch('touchmove', x, 500, true)
+    await frame()
+    touch('touchend', 150, 500, false)
+    expect(shownAtFlick).toEqual(['task'])
+  })
+
+  it('見えている所の下の端はレイアウトの表示領域の下の端で、iPhone・iPad で打っている間のキーボードの分（visualViewport の高さ）は引かない', async () => {
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const vv = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: Object.assign(new EventTarget(), { height: 620, width: 440, offsetTop: 0, offsetLeft: 0, scale: 1 }),
+    })
+    restores.push(() => {
+      if (vv) Object.defineProperty(window, 'visualViewport', vv)
+      else Reflect.deleteProperty(window, 'visualViewport')
+    })
+    // 見出しの［▾］で開いた Routine List に打っていて、キーボード（336px）が出ている: 見えている所が 92〜620 ならカレンダー（345px）が
+    // Routine List（159px）より大きいが、92〜956 では Routine List（495px）の方が大きい
+    fakeLayout({ calendar: [-100, 437], routine: [461, 1066], task: [1090, 1136], favorite: [1160, 1206] })
+    await scrolled()
+    expect(underlined()).toEqual(['routine'])
+  })
+
+  it('切り替えの列で移った直後（合わせ直す前）に打っている間のフリックでやめて留めた時は、後から合わせ直しのスクロールをしない', async () => {
+    const user = userEvent.setup()
+    renderAt('/month/2026-11', TEST_WIDTHS.S)
+    const scrollTo = spyScrollTo()
+    fakeLayout({ calendar: [-500, -68], routine: [-44, 2], task: [140, 1400], favorite: [1424, 1470] })
+    await user.click(screen.getByTestId('top-jump-task'))
+    await frame()
+    act(() => holdShown('task'))
+    // 合わせ直すのは、開く動き（180ms）と止まるのを待った後
+    for (let i = 0; i < 30; i++) await frame()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300))
+    })
+    await frame()
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(underlined()).toEqual(['task'])
+  })
+
+  it('M で MIM を開いている時（カレンダーの区切りが MIM）も、表示中は見えている高さで決める（端からのフリック・［戻る］は MIM から1つ戻る。3.1）', async () => {
+    renderAt('/mim', TEST_WIDTHS.M)
+    expect(within(screen.getByTestId('calendar-area')).getByTestId('mim-placeholder')).toBeTruthy()
+    fakeLayout({ calendar: [-400, 200], routine: [224, 1400], task: [1424, 1470], favorite: [1494, 1540] })
+    await scrolled()
+    expect(underlined()).toEqual(['routine'])
+    expect(useStackedLists.getState().shown).toBe('routine')
+    expect(useStackedLists.getState().layout).toEqual({ width: 'M', fullMim: false })
+    rects = { calendar: [108, 900], routine: [924, 1400], task: [1424, 1470], favorite: [1494, 1540] }
+    await scrolled()
+    expect(underlined()).toEqual(['calendar'])
   })
 })

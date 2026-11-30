@@ -29,6 +29,7 @@ import { listTestIds } from '../lists/common/testIds'
 import { taskTestIds } from '../lists/task/taskTestIds'
 import { consumeBackPress } from './closeApp'
 import { closeShownList, listOpenNow } from './listBack'
+import * as shownHold from './stackedFold'
 
 setupCalendarTests()
 
@@ -345,6 +346,86 @@ describe('■36 打っている間の端からのフリック（iPhone・iPad。
     act(() => history.flick(-1))
     expect(lists().collapsed.task).toBe(true)
     expect(localStorage.getItem(draftKey('task'))).toBeNull()
+  })
+})
+
+describe('■36 やめた時は、打っていた所を表示中に留める（holdShown。3.5。次のフリックでそのリストを畳む）', () => {
+  it('リストの入力欄・行の中で直している欄・ほかの欄はそのリスト、すばやく足すはカレンダーを留める。打っていない時は留めない', async () => {
+    const hold = vi.spyOn(shownHold, 'holdShown')
+    const { history } = await openTop()
+    await openList('task')
+    // リストの入力欄
+    act(() => field('task').focus())
+    fireEvent.change(field('task'), { target: { value: '留める' } })
+    act(() => history.flick(-1))
+    expect(hold.mock.calls).toEqual([['task']])
+    // 行の中で直している件名
+    fireEvent.click(screen.getByTestId(listTestIds.rowTitle('task', 't1')))
+    expect(document.activeElement).toBe(screen.getByTestId(listTestIds.rowEdit('task', 't1')))
+    act(() => history.flick(1))
+    expect(hold.mock.calls).toEqual([['task'], ['task']])
+    // そのリストの中のほかの欄（入力欄・行の直しでない欄）
+    await openList('favorite')
+    const other = document.createElement('input')
+    screen.getByTestId(listTestIds.section('favorite')).appendChild(other)
+    act(() => other.focus())
+    act(() => history.flick(-1))
+    expect(hold.mock.calls).toEqual([['task'], ['task'], ['favorite']])
+    other.remove()
+    // 打っていない時（今までどおり畳む）は留めない
+    act(() => history.flick(-1))
+    expect(lists().collapsed.favorite).toBe(true)
+    expect(hold).toHaveBeenCalledTimes(3)
+  })
+
+  it('すばやく足す（S の週）はカレンダーを留める', async () => {
+    const hold = vi.spyOn(shownHold, 'holdShown')
+    const { history } = await openTop('/week/2026-11-08')
+    fireEvent.click(screen.getByTestId(testIds.weekAdd('2026-11-12', 'work')))
+    fireEvent.change(screen.getByTestId(testIds.quickAddInput), { target: { value: '留める' } })
+    act(() => history.flick(-1))
+    expect(hold.mock.calls).toEqual([['calendar']])
+  })
+
+  it('端に指を置いた時に打っていて、払い終える前に閉じていた時（gone）も、押した時に打っていた所を留める（リストの入力欄はそのリスト、すばやく足すはカレンダー）', async () => {
+    const hold = vi.spyOn(shownHold, 'holdShown')
+    await openTop('/month/2026-11', { edge: true })
+    await openList('task')
+    startLog()
+    const input = field('task')
+    act(() => input.focus())
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: '会議室よやく' } })
+    // 端の幅の中の［足す］を押すと、変換を決めるために欄から外す（押した時は打っていた）
+    await swipeFrom(screen.getByTestId(listTestIds.add('task')), { side: 1 })
+    expect(swipeLogText()).toMatch(/ type-cancel \{"kind":"list-input","list":"task","gone":true\}/)
+    expect(hold.mock.calls).toEqual([['task']])
+    expect(lists().collapsed.task).toBe(false)
+  })
+
+  it('すばやく足すをキーボードの✓で外していて、指を取られた後に足して閉じた時（gone）はカレンダーを留める', async () => {
+    const hold = vi.spyOn(shownHold, 'holdShown')
+    await openTop('/week/2026-11-08', { edge: true })
+    fireEvent.click(screen.getByTestId(testIds.weekAdd('2026-11-12', 'work')))
+    const input = screen.getByTestId(testIds.quickAddInput) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '✓で決めた字' } })
+    const body = screen.getByTestId(testIds.calendarBody)
+    await act(async () => {
+      touch(body, 'touchstart', 3, 300, true)
+      pointer(body, 'pointerdown', 3, 300)
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      input.blur()
+    })
+    await act(async () => {
+      touch(body, 'touchmove', 20, 300, true)
+      pointer(body, 'pointercancel', 20, 300)
+      await new Promise((r) => setTimeout(r, BLUR_SETTLE_MS + 80))
+    })
+    await act(async () => {
+      for (const x of [60, 100, 143]) touch(body, 'touchmove', x, 296, true)
+      touch(body, 'touchend', 143, 296, false)
+    })
+    expect(hold.mock.calls).toEqual([['calendar']])
   })
 })
 
