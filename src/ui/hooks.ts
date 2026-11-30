@@ -22,7 +22,7 @@ export function widthClassOf(width: number): WidthClass {
 /**
  * holdWhileComposing: 替わった時に、iPhone・iPad でページの欄が日本語の変換の途中（下線の付いたまま）なら、欄から外して変換が
  * 終わってから替える（幅の区分。替わると画面を作り直し、変換の途中の欄が消える。WebKit が変換を決める前に消すと、その後はどの欄に
- * 打っても字が入らなくなる。src/ui/compositionEnd.ts の leaveAfterCompositionEnd）
+ * 打っても字が入らなくなる。src/ui/compositionEnd.ts の leaveAfterCompositionEnd。すばやく足すの入力欄は、足さず閉じずに外す）
  */
 export function useMediaQuery(query: string, holdWhileComposing = false): boolean {
   const get = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false)

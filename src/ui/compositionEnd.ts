@@ -7,7 +7,8 @@
 // 選んだ時に欄を閉じる・字を書き替える所（行の中の直し・Task List の［依頼者］の欄・時刻の欄・依頼者の候補・詳細の画面のメモを文章に
 // 戻す所）、小さな画面（登録・詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］・［詳しく］の［削除］など。
 // deferUntilCompositionEnd）・別の小さな画面に替える所（複製のお知らせの［開く］。replaceAfterCompositionEnd）、行のチェックなどで
-// その行の欄が消える所（afterLeavingComposition）、ページを替える所（ヘッダーの設定・［MIM］など。leaveAfterCompositionEnd）は、
+// その行の欄が消える所（afterLeavingComposition）、ページを替える所（ヘッダーの設定・［MIM］など・向きを変えて幅の区分が替わる所。
+// leaveAfterCompositionEnd。すばやく足すは、足さず閉じずに自分で外す: handleLeaveWhileComposing）は、
 // 先に欄からフォーカスを外し、変換が終わってから欄を空にする・閉じる・書き替える・替える（afterCompositionEnd）。欄が残る物（3つの
 // リストの入力欄・件名・メモ・依頼者など）から変換の途中に離れた時は、WebKit が戻したフォーカスをまた外し、人が押したほかの欄へ
 // 変換が終わってから戻す（holdFocusUntilCompositionEnd。戻されるほかの欄は、その間に閉じない: closeUnlessRefocused）。
@@ -25,8 +26,8 @@
 //   書かず、compositionend も送らない）。人が押したとみるのは mousedown（iPhone・iPad は、指で押して離した時だけ、離した後に送る。
 //   欄へのフォーカスはその中で来る）とキーと、ラベル（<label>）の click だけ: 指を置いた時の pointerdown・touchstart は数えない（次の
 //   払う指が欄の上から始まっても、払う指は mousedown を送らず、欄にフォーカスもしない）。ラベルを押すと、ブラウザは mousedown の時に
-//   欄から外し（ラベルはフォーカスを取らない）、その click の後にラベルの欄へフォーカスする（メモの見出しの「メモ」の字。人がその欄へ
-//   戻った）
+//   欄から外し（ラベルはフォーカスを取らない）、その click の後にラベルの欄へフォーカスする（メモの見出しの「メモ」の字・［詳しく］の
+//   欄を包む見出しの「件名」「中身」の字。人がその欄へ戻った）
 
 /** 変換の終わりを待つ長さの上限（ms。来なければ、これで呼ぶ。打ちかけを捨てた後に決まった字を入れない長さと同じ） */
 export const COMPOSITION_END_WAIT_MS = 300
@@ -90,13 +91,15 @@ function watch(): void {
     },
     opts,
   )
-  // ラベルの click（押した後にブラウザがラベルの欄へフォーカスする。mousedown の時はラベルを押した物として、もう数えている）
+  // ラベルの click（押した後にブラウザがラベルの欄へフォーカスする。mousedown の時はラベルを押した物として、もう数えている）。欄を包む
+  // ラベルの見出しの字（<label><span>件名</span><input></label> の span）を押した時も、そのラベルを押した物とする
   document.addEventListener(
     'click',
     (e) => {
-      if (!(e.target instanceof HTMLLabelElement)) return
+      const label = e.target instanceof Element ? e.target.closest('label') : null
+      if (!label) return
       inputs++
-      lastInput = { key: false, target: e.target }
+      lastInput = { key: false, target: label }
     },
     opts,
   )
@@ -350,12 +353,28 @@ export function afterLeavingComposition(within: Element | null | undefined, run:
 }
 
 /**
- * ページを替える前（ヘッダーの設定の歯車・同期の表示・［MIM］など。トップの画面の欄が消える。iPhone・iPad）: ページのどこかの欄が
- * まだ変換中なら（押した時に欄から外れても、WebKit はまだ決めていない）、先に欄から外し、変換が終わってから run を1回だけ呼ぶ
- * （true。その間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す）。変換中の欄が無い・外した時に変換が終わった
- * （Chromium）時は何もしない（false。呼んだ側がすぐ run する）
+ * 画面を替える前に、変換の途中の自分の欄を自分で外して、変換が終わってから run を呼ぶ物（すばやく足す。外したのをキーボードの✓と
+ * 取り違えて足さないように、足さず閉じずに外す。待つ時 true）
+ */
+const leaveHandlers = new Set<(run: () => void) => boolean>()
+
+/** leaveAfterCompositionEnd で、変換の途中の欄から外して待つのを自分でする物を置く（返す関数で外す） */
+export function handleLeaveWhileComposing(fn: (run: () => void) => boolean): () => void {
+  leaveHandlers.add(fn)
+  return () => {
+    leaveHandlers.delete(fn)
+  }
+}
+
+/**
+ * ページを替える前（ヘッダーの設定の歯車・同期の表示・［MIM］など。トップの画面の欄が消える。向きを変えて幅の区分が替わる。
+ * iPhone・iPad）: ページのどこかの欄がまだ変換中なら（押した時に欄から外れても、WebKit はまだ決めていない）、先に欄から外し、変換が
+ * 終わってから run を1回だけ呼ぶ（true。その間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す。自分で外す物
+ * （handleLeaveWhileComposing）の欄なら、それに任せる）。変換中の欄が無い・外した時に変換が終わった（Chromium）時は何もしない
+ * （false。呼んだ側がすぐ run する）
  */
 export function leaveAfterCompositionEnd(run: () => void): boolean {
+  for (const fn of leaveHandlers) if (fn(run)) return true
   const el = leaveComposing(() => true)
   if (!el) return false
   afterBlurred(el, run)

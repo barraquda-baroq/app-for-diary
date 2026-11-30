@@ -79,6 +79,11 @@
 //   閉じて書きかけに残る）、iPhone・iPad で入力欄がまだ変換の途中なら、先に入力欄から外し、変換が終わってから移る（ボタンは入力欄から
 //   外さないので、移ると変換の途中の入力欄が消え、その後はどの欄に打っても字が入らなくなった。moveAfterQuickAddComposition。
 //   src/features/calendar/common/undoFeedback.ts が呼ぶ。待っている間に WebKit が戻したフォーカスはまたすぐ外す）
+// - iPhone・iPad で入力欄が変換の途中のまま向きを変えて幅の区分が替わる時（src/ui/hooks.ts の useMediaQuery が、変換が終わってから
+//   並べ直す。src/ui/compositionEnd.ts の leaveAfterCompositionEnd）も、上と同じく足さず閉じずに入力欄から外す（handleLeaveWhileComposing。
+//   画面が外したのを、押さずに外れた時（キーボードの✓）と取り違えて足して閉じない。前はそうして、決めていない字が予定になり、
+//   並べ直しで消える時はその後どの欄にも打てなくなった）。並べ直しても残った時（S・M の日）は開いたまま（字もそのまま。フォーカスは
+//   戻さない: 入力欄を押すと続けて打て、外を押すと今までどおり足して閉じる）
 // - iPhone・iPad でほかの欄（リストの入力欄など）から変換の途中に＋を押して開いた時は、WebKit がその欄へ変換を決めるために
 //   フォーカスを戻しても閉じない（その欄が、変換が終わってからここへフォーカスを戻す。src/ui/compositionEnd.ts の
 //   closeUnlessRefocused。前はキーボードでほかの物へ移した時と同じに閉じ、フォーカスとキーボードが前の欄に残った）
@@ -106,7 +111,13 @@ import { swipeLog } from '../../../../history/swipeLog'
 import { edgeOfScreen } from '../../../../history/edgeFlick'
 import { attempt } from '../../../../store/uiStore'
 import { itemChange, notifyUndoable, recordStep } from '../../../../store/undoStore'
-import { afterCompositionEnd, closeUnlessRefocused, isComposingIn, refocusedToConfirm } from '../../../../ui/compositionEnd'
+import {
+  afterCompositionEnd,
+  closeUnlessRefocused,
+  handleLeaveWhileComposing,
+  isComposingIn,
+  refocusedToConfirm,
+} from '../../../../ui/compositionEnd'
 import { currentPopSource } from '../../../../ui/device'
 import { CheckIcon } from '../../../../ui/icons'
 import { KEEP_QUICK_ADD } from '../../../../ui/keepQuickAdd'
@@ -749,20 +760,28 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       return true
     }
     flickListeners.add(onFlick)
-    // 元に戻す・やり直すで画面が移る前に、まだ変換の途中: 入力欄から外し（足さず閉じない）、変換が終わってから移る（移った画面で、
-    // 今までどおり足さずに閉じて書きかけに残る。待っている間に端から払った時は、払った時と同じく書きかけも捨てる）
+    // 元に戻す・やり直すで画面が移る・向きを変えて幅の区分が替わる前に、まだ変換の途中: 入力欄から外し（足さず閉じない。キーボードの
+    // ✓とは取り違えない）、変換が終わってから移る・並べ直す（移った画面で、今までどおり足さずに閉じて書きかけに残る。並べ直しても
+    // 残った時は（S・M の日）、足さず閉じずに開いたまま: 外を押せば今までどおり足して閉じる。フォーカスは戻さない。待っている間に
+    // 端から払った時は、払った時と同じく書きかけも捨てて閉じる）
     const onMove = (run: () => void): boolean => {
       const el = input.current
       if (!el || closeWait.current || !isComposingIn(el)) return false
       closing.current = true
       window.clearTimeout(settleTimer.current)
       if (document.activeElement === el) el.blur()
-      if (!isComposingIn(el)) return false
+      if (!isComposingIn(el)) {
+        closing.current = false
+        return false
+      }
       const wait = {
         reason: 'move' as QuickAddCloseReason | 'move',
         stop: afterCompositionEnd(el, () => {
           closeWait.current = null
-          if (wait.reason === 'flick') writeLocal(latest.current.key, null)
+          // 変換は終わった（WebKit が戻したフォーカスを外したので、compositionend は来ない）
+          composingText.current = false
+          if (wait.reason === 'flick') finishNow('flick')
+          else closing.current = false
           run()
         }),
       }
@@ -770,11 +789,13 @@ export function QuickAdd({ date, kind, onClose, className }: QuickAddProps) {
       return true
     }
     moveListeners.add(onMove)
+    const offLeave = handleLeaveWhileComposing(onMove)
     openInputs.add(input)
     return () => {
       dragListeners.delete(onDrag)
       flickListeners.delete(onFlick)
       moveListeners.delete(onMove)
+      offLeave()
       openInputs.delete(input)
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('pointerup', onUp, true)

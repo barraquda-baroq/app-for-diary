@@ -1307,6 +1307,56 @@ test.describe(
         expect(await imeStuck(page), '打てなくなっていない').toBe(false)
         await expect(listInput(page, 'task')).toHaveValue('かいぎ')
       })
+
+      for (const lateMs of [40, 250])
+        test(`週のすばやく足すに かいぎ を変換の途中のまま横向きにする（956×440 は L。すばやく足すは並べ直しで消える）: 足さず、書きかけに残り、打てなくならない（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, WEEK)
+          const plus = page.getByTestId('week-add-2026-11-12-work')
+          await plus.scrollIntoViewIfNeeded()
+          await plus.tap()
+          const quick = page.getByTestId('quick-add-input')
+          await expect(quick).toBeFocused()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await page.setViewportSize({ width: 956, height: 440 })
+          await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'L')
+          await page.waitForTimeout(lateMs + 500)
+          expect(await countByTitle(page, 'かいぎ'), '向きを変えただけでは足さない').toBe(0)
+          expect(await page.evaluate(() => localStorage.getItem('diary-studio:draft:quick:2026-11-12:work'))).toContain('かいぎ')
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+          await listInput(page, 'task').click()
+          expect(await imeType(page, 'さんぽ'), 'Task List の入力欄に字が入る').toBe(true)
+        })
+    })
+
+    test.describe('iPhone 390×844（縦は S・横は M）', () => {
+      test.use({ userAgent: IPHONE_UA, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+      for (const lateMs of [40, 250])
+        test(`日のすばやく足すに かいぎ を変換の途中のまま横向きにする（844×390 は M。すばやく足すは残る）: 足さず、かいぎ のまま開いていて、押して続けて打つと足せる（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, DAY)
+          await page.getByTestId('day-add-work').tap()
+          const quick = page.getByTestId('quick-add-input')
+          await expect(quick).toBeFocused()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await page.setViewportSize({ width: 844, height: 390 })
+          await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+          await page.waitForTimeout(lateMs + 500)
+          expect(await countByTitle(page, 'かいぎ'), '向きを変えただけでは足さない').toBe(0)
+          await expect(quick).toHaveValue('かいぎ')
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+          await quick.tap()
+          await expect(quick).toBeFocused()
+          expect(await imeType(page, 'を'), 'すばやく足すに字が入る').toBe(true)
+          await imeConfirm(page)
+          await page.keyboard.press('Enter')
+          await expect.poll(() => countByTitle(page, 'かいぎを')).toBe(1)
+          expect(await countByTitle(page, 'かいぎ')).toBe(0)
+        })
     })
 
     test.describe('iPad 1180×820（L）', () => {

@@ -67,12 +67,24 @@ export function imitateWebkitIme({ lateMs = 30, writeAfterFocusMoved = false }: 
     fireEvent.input(m.el, { target: { value: text }, inputType: 'insertFromComposition' })
     fireEvent.compositionEnd(endAt, { data: text.slice(m.base.length) })
   }
+  /**
+   * 戻したフォーカスの focus の出来事の中でページがほかへ移した時は、focusin（React の onFocus）を送らない（WebKit の Document の
+   * setFocusedElement は、focus の後にフォーカスが動いていれば focusin の前に終える。Chromium も同じ。jsdom は送る）
+   */
+  const skipMovedFocusIn = (e: FocusEvent) => {
+    if (e.target !== document.activeElement) e.stopImmediatePropagation()
+  }
   /** キーボードが後から決める（印の所を選び直し、フォーカスを戻してから書く） */
   const decideLate = (m: NonNullable<typeof mark>) => {
     mark = null
     if (document.activeElement !== m.el) {
       refocused++
-      act(() => m.el.focus())
+      document.addEventListener('focusin', skipMovedFocusIn, true)
+      try {
+        act(() => m.el.focus())
+      } finally {
+        document.removeEventListener('focusin', skipMovedFocusIn, true)
+      }
     }
     const active = document.activeElement
     if (active === m.el) write(m, m.el)
