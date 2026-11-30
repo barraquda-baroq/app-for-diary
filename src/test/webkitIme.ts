@@ -12,7 +12,7 @@
 //   字が入らない（compositionstart も入力の出来事も来ない。キーボードの変換の候補は出る）。変換の候補を押す（決める）と印が外れる（その
 //   1回は字が入らない）
 // 使い方: const ime = imitateWebkitIme(); ime.type(el, 'かいぎ')（打った字が入ったら true）; ime.confirm()（候補を押す）; ime.stuck();
-// ime.refocused()（決める時にフォーカスを戻した回数）
+// ime.refocused()（決める時にフォーカスを戻した回数）、ime.mark()（今の変換の印）
 import { act, fireEvent } from '@testing-library/react'
 
 type Field = HTMLInputElement | HTMLTextAreaElement
@@ -26,6 +26,8 @@ export interface WebkitIme {
   stuck: () => boolean
   /** キーボードが後から決めた時に、欄へフォーカスを戻した回数 */
   refocused: () => number
+  /** 今の変換の印（欄と、変換を始めた時の字・今の字。変換していなければ null。見るだけ） */
+  mark: () => { el: Field; base: string; text: string } | null
   /** 見張るのをやめる */
   dispose: () => void
 }
@@ -105,6 +107,7 @@ export function imitateWebkitIme({ lateMs = 30, writeAfterFocusMoved = false }: 
     },
     stuck: () => lost || gone(),
     refocused: () => refocused,
+    mark: () => (mark ? { ...mark } : null),
     dispose: () => {
       document.removeEventListener('focusout', onFocusOut, true)
       for (const t of timers) clearTimeout(t)

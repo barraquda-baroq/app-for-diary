@@ -7,13 +7,14 @@
 // 打った字は、欄を離れた時・Enter で決める。Ctrl+Enter・⌘+Enter（登録）の時も先に決めてから包む所へ渡す（登録の前に打った時刻を入れる）。
 // Tab で離れる時は、フォーカスが移る前に決める（開始を打って Tab を押すと、押せるようになった終了へ移る。12.2 の Tab の順）。
 // 欄を離れずに閉じた時（Esc・「戻る」）と、画面を閉じる・裏に回る時も、読める字なら決める（詳細の画面で打ちかけの時刻を失わない）。
-// iPhone・iPad で、日本語のキーボードで打った数字が変換の途中（下線の付いたまま）に欄を離れた・一覧から選んだ時は、欄の字は変換が
-// 終わってから書き替える（9:30 の形・選んだ時刻。iPhone・iPad の WebKit は離れた後に変換を決める。その前に欄の字を書き替えると、その後は
-// どの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。一覧から選んだ時は欄から外す。待っている間に WebKit が変換を決めるために
-// 戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、続けて打てる）。離れた時の読める時刻・一覧から選んだ時刻は、その時にすぐ
-// 包む所へ渡す（その後の押し方が［登録］なら、その時刻で足す）。変換が終わった後は、欄の字を包む所の今の値（終了の 0:00 なら 24:00、
-// 終了 = 開始なら空）にするだけで、同じ字をもう一度決めない（決め直すと、複数日の予定の終了の 0:00 で締め切り日をもう1日前にしていた）。
-// Android・PC は今までどおり離れた時に決める
+// iPhone・iPad で、日本語のキーボードで打った数字が変換の途中（下線の付いたまま）の間は、ページは欄の字を書き替えない（WebKit は欄から
+// 外れた後に変換を決める。その前に欄の字を書き替えると、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）。決める・
+// 読めない字を戻す・一覧から選ぶ・欄の外で値が替わった時は、変換を決めてから同じ字を打った時（Android・PC と同じ）と同じことをその場で
+// し（離れた押し方が［登録］なら、その時刻で足す）、欄の字だけを変換が終わってから包む所の今の値（9:30 の形・選んだ時刻。終了の 0:00 なら
+// 24:00、終了 = 開始なら空）にする（show）。それまで残る欄の字は、人がまた打つまでは今の値と同じ物とみなす（もう一度決めない。stale）。
+// 一覧から選んだ時は先に欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスはまたすぐ外し、人が押したほかの欄があれば、
+// 変換が終わってからそこへ戻す。人が欄を押して戻った時は、続けて打てる（打った字は、変換を決めてから打った時と同じに決める）。
+// Android・PC は今までどおり
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { displayHm } from '../../../domain/dates'
@@ -81,37 +82,77 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   const ref = useRef<HTMLInputElement>(null)
   const listId = useId()
   const options = OPTIONS[which]
-  /**
-   * iPhone・iPad で変換の途中に離れた・一覧から選んだ時に、もう片付けた欄の字の時刻（離れた時に決めた時刻・選んだ時刻に置き替えた打った
-   * 字の時刻。欄の字は変換が終わるまで書き替えないので、その字が読める時刻がこれの間は、もう一度決めない。片付けていなければ undefined）
-   */
-  const settled = useRef<string | null | undefined>(undefined)
-  // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す。iPhone・iPad でこの欄がまだ変換の
-  // 途中（離れた時に決めた値が来た）の間は書き替えない（変換が終わってから commitText が書き替える）
-  useEffect(() => {
-    if (ref.current && isComposingIn(ref.current) && currentPopSource() === 'edge-flick') return
-    settled.current = undefined
-    setText(shown(value))
-  }, [value])
-
-  // 打ちかけの字（まだ欄を離れていない・Enter を押していない）は、欄を離れずに閉じた時（Esc・「戻る」で部品が消える）と、画面を
-  // 閉じる・裏に回る時（src/store/lifecycle.ts の flushAllDrafts）にも決める（詳細の画面は直したそばから保存する。ITEMS-208）。
-  // 読めない字はそのまま残す（決める時に元へ戻すのは、欄を離れた・Enter の時だけ）
   const pending = useRef({ text, value, onCommit })
   pending.current = { text, value, onCommit }
   const draftKey = useRef(Symbol('time'))
+  /**
+   * iPhone・iPad: 欄の字が、変換の途中に片付けた（決めた・読めずに戻した・一覧で選んだ・欄の外で値が替わった）後に、変換が終わるまで
+   * 書き替えられずに残っている字か。人がまた打つまでは包む所の今の値と同じ物とみなし、決めない（変換が終わったら今の値にする）
+   */
+  const stale = useRef(false)
+  /** 変換が終わるのを待っている間（待つのをやめる関数） */
+  const closing = useRef<(() => void) | null>(null)
+  /** 待っている間に WebKit が変換を決めるために戻したフォーカスで、人が押したほかの欄から外れた時のその欄（変換が終わったら戻す） */
+  const resume = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  useEffect(
+    () => () => {
+      closing.current?.()
+      closing.current = null
+      resume.current = null
+    },
+    [],
+  )
+  /** 残っていた字を包む所の今の値にする */
+  const settleText = () => {
+    if (!stale.current) return
+    stale.current = false
+    setText(shown(pending.current.value))
+  }
+  /**
+   * 欄の字を next にする。iPhone・iPad でこの欄がまだ変換の途中なら、字は替えず（stale）、変換が終わってから今の値にする（その時、
+   * WebKit が戻したフォーカスで外れた欄があれば、そこへ戻す）
+   */
+  const show = (next: string) => {
+    const el = ref.current
+    if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+      stale.current = true
+      markDraftClean(draftKey.current)
+      closing.current?.()
+      closing.current = afterCompositionEnd(el, () => {
+        closing.current = null
+        flushSync(settleText)
+        const back = resume.current
+        resume.current = null
+        const now = document.activeElement
+        if (back && back.isConnected && !back.disabled && (now === null || now === document.body)) {
+          back.focus({ preventScroll: true })
+          // 押すと一覧を開く欄（時刻・依頼者）は、押した時に開いた一覧が外れた時に閉じたので、開き直す
+          if (back.getAttribute('role') === 'combobox') back.click()
+        }
+      })
+      return
+    }
+    stale.current = false
+    setText(next)
+  }
+  // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す
+  useEffect(() => show(shown(value)), [value])
+
+  // 打ちかけの字（まだ欄を離れていない・Enter を押していない）は、欄を離れずに閉じた時（Esc・「戻る」で部品が消える）と、画面を
+  // 閉じる・裏に回る時（src/store/lifecycle.ts の flushAllDrafts）にも決める（詳細の画面は直したそばから保存する。ITEMS-208）。
+  // 読めない字はそのまま残す（決める時に元へ戻すのは、欄を離れた・Enter の時だけ）。変換の途中に片付けた後に残った字（stale）は決めない
   const flushTyped = useRef(() => {
     const p = pending.current
     markDraftClean(draftKey.current)
-    if (p.text === shown(p.value)) return
+    if (stale.current || p.text === shown(p.value)) return
     const parsed = parseTime(p.text, which)
-    if (parsed === undefined || parsed === p.value || parsed === settled.current) return
+    if (parsed === undefined || parsed === p.value) return
     p.value = parsed
     p.onCommit(parsed)
   }).current
   useEffect(() => {
-    const parsed = parseTime(text, which)
-    if (text !== shown(value) && parsed !== undefined && parsed !== settled.current) markDraftDirty(draftKey.current, flushTyped)
+    if (!stale.current && text !== shown(value) && parseTime(text, which) !== undefined)
+      markDraftDirty(draftKey.current, flushTyped)
     else markDraftClean(draftKey.current)
   }, [text, value, which, flushTyped])
   useEffect(() => flushTyped, [flushTyped])
@@ -120,78 +161,36 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   }, [disabled])
   const anchorValue = useMemo(() => timeListAnchor(which, value, startTime), [which, value, startTime])
 
-  /**
-   * 打った字を決める（読めない字は元の値に戻す）。描いた時の字ではなく今の字（変換が終わるのを待った後にも呼ぶ）。もう片付けた字（settled）
-   * なら決めず、欄を今の値にするだけ
-   */
+  /** 打った字を決める（読めない字は元の値に戻す）。描いた時の字ではなく今の字。変換の途中に片付けた後に残った字は、今の値とみなす */
   const commitText = () => {
     const { text, value, onCommit } = pending.current
-    const parsed = parseTime(text, which)
-    const done = settled.current
-    settled.current = undefined
+    const parsed = stale.current ? value : parseTime(text, which)
     if (parsed === undefined) {
-      setText(shown(value))
+      show(shown(value))
       onUnreadable(true)
       return
     }
     onUnreadable(false)
-    if (parsed === value || parsed === done) {
-      setText(shown(value))
+    if (parsed === value) {
+      show(shown(value))
       return
     }
-    setText(shown(parsed))
+    show(shown(parsed))
     onCommit(parsed)
-  }
-  const pickNow = (v: string) => {
-    setOpen(false)
-    setActive(-1)
-    onUnreadable(false)
-    settled.current = undefined
-    setText(shown(v))
-    if (v !== pending.current.value) pending.current.onCommit(v)
-  }
-  /** 変換の途中に離れた・一覧から選んだ後、変換が終わってから決めるのを待っている間（待つのをやめる関数） */
-  const closing = useRef<(() => void) | null>(null)
-  useEffect(
-    () => () => {
-      closing.current?.()
-      closing.current = null
-    },
-    [],
-  )
-  /** 変換の終わりを待ってから run（変換中でなければすぐ） */
-  const afterComposing = (el: HTMLInputElement, run: () => void) => {
-    closing.current?.()
-    closing.current = afterCompositionEnd(el, () => {
-      closing.current = null
-      flushSync(run)
-    })
   }
   const pick = (v: string) => {
     const el = ref.current
-    // iPhone・iPad で変換の途中（一覧はフォーカスを欄に残す）: 先に欄から外し（続く blur では決めない）、まだ変換中なら選んだ時刻はすぐ
-    // 包む所へ渡し（変換が決まる前の［登録］も、選んだ時刻で足す）、欄の字は変換が終わってから今の値にする（打っていた字はもう決めない。
-    // Android・PC は今までどおりすぐ。Chromium は字を書き替えると変換をやめる）
-    if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
-      if (document.activeElement === el) {
-        committedOnTab.current = true
-        el.blur()
-      }
-      if (isComposingIn(el)) {
-        setOpen(false)
-        setActive(-1)
-        onUnreadable(false)
-        const p = pending.current
-        settled.current = parseTime(p.text, which)
-        if (v !== p.value) p.onCommit(v)
-        afterComposing(el, () => {
-          settled.current = undefined
-          setText(shown(pending.current.value))
-        })
-        return
-      }
+    // iPhone・iPad で変換の途中（一覧はフォーカスを欄に残す）: 先に欄から外す（キーボードを閉じ、WebKit に変換を決めてもらう。この
+    // blur では決めない）。選んだ時刻は今までどおりすぐ決める（欄の字は show が変換の終わりを待って替える）
+    if (el && document.activeElement === el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+      committedOnTab.current = true
+      el.blur()
     }
-    pickNow(v)
+    setOpen(false)
+    setActive(-1)
+    onUnreadable(false)
+    show(shown(v))
+    if (v !== pending.current.value) pending.current.onCommit(v)
   }
   const openList = () => {
     if (disabled) return
@@ -260,43 +259,43 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
         enterKeyHint="done"
         onChange={(e) => {
           committedOnTab.current = false
+          stale.current = false
           setText(e.target.value)
           setActive(-1)
         }}
         onClick={openList}
-        onFocus={() => {
+        onFocus={(e) => {
           const el = ref.current
-          if (!closing.current || !el) return
-          // 待っている間に、WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない）
+          // 待っている間のフォーカスだけ（ほかの所がもう外していたら何もしない）
+          if (!closing.current || !el || document.activeElement !== el) return
+          // WebKit が変換を決めるために戻したフォーカス: またすぐ外す（キーボードを開き直さない。この blur では決めない）。人が押した
+          // ほかの欄（終了・メモなど）から外れたなら、変換が終わってからそこへ戻す（変換を決めている間に移すと、決めた字がそちらへ入る
+          // 見込みがあるので、終わってから）
           if (refocusedToConfirm(el)) {
+            const from = e.relatedTarget
             committedOnTab.current = true
             el.blur()
+            if ((from instanceof HTMLInputElement || from instanceof HTMLTextAreaElement) && from !== el) resume.current = from
             return
           }
-          // 人が欄を押して戻った: 決めずに、続けて打てる（次に離れた時に決める）
+          // 人が欄を押して戻った: 待つのをやめ、続けて打てる（残った字は、打てばその字・打たずに離れれば今の値のまま）
           closing.current()
           closing.current = null
+          if (!isComposingIn(el)) settleText()
+        }}
+        onCompositionEnd={() => {
+          // 人が戻った後（待つのはもうやめた）に、欄の中で変換が終わった: 残った字を今の値にする（WebKit が決めた字を書いた後に）
+          if (!stale.current || closing.current) return
+          setTimeout(() => {
+            const el = ref.current
+            if (el && !isComposingIn(el)) settleText()
+          }, 0)
         }}
         onBlur={() => {
           setOpen(false)
           setActive(-1)
-          const el = ref.current
           if (committedOnTab.current) committedOnTab.current = false
-          else if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
-            // iPhone・iPad で変換の途中に離れた: 読める時刻はすぐ包む所へ渡し（離れた押し方が［登録］なら、その［登録］で足す）、欄の字
-            // （9:30 の形）は変換が終わってから書き替える（決めた字は settled にして、その時にもう一度決めない）
-            const p = pending.current
-            const parsed = parseTime(p.text, which)
-            if (parsed !== undefined) {
-              const again = parsed === p.value || parsed === settled.current
-              settled.current = parsed
-              if (!again) {
-                onUnreadable(false)
-                p.onCommit(parsed)
-              }
-            }
-            afterComposing(el, commitText)
-          } else if (!closing.current) commitText()
+          else commitText()
         }}
         onKeyDown={onKeyDown}
         data-testid={TEST_ID[which]}

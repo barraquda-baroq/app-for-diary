@@ -873,6 +873,100 @@ test.describe(
         expect(added).toEqual(['12:00'])
         expect(await imeStuck(page)).toBe(false)
       })
+
+      test('登録の画面: 開始に 11 を打ち、変換の途中のまま一覧の 12:00 を選び、変換が決まる前に欄を押して戻って 00 を続けて打ち（1100）、［登録］: 打った 11:00 で1件だけ足す', async ({
+        page,
+      }) => {
+        await installWebkitIme(page, { lateMs: 250 })
+        await openLists(page, WEEK)
+        await page.getByTestId('cal-add').click()
+        await expect(page.getByTestId('item-title')).toBeFocused()
+        await page.keyboard.type('じこく')
+        const start = page.getByTestId('item-start-time')
+        await start.tap()
+        expect(await imeType(page, '11')).toBe(true)
+        await page.getByTestId('item-time-list-start').getByRole('option', { name: '12:00' }).tap()
+        await start.tap()
+        await expect(start).toBeFocused()
+        expect(await page.evaluate(() => [window.__wkIme!.type('110'), window.__wkIme!.type('1100')])).toEqual([true, true])
+        await expect(start).toHaveValue('1100')
+        await page.getByTestId('item-register').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        const added = await page.evaluate(() =>
+          Object.values(window.__ds.getData().items)
+            .filter((i) => i.title === 'じこく')
+            .map((i) => i.startTime),
+        )
+        expect(added).toEqual(['11:00'])
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      test('詳細の画面: 4日の予定（11/10〜11/13）の終了に 0 を変換の途中のまま、アプリを裏に回して戻り、外を押して［×］: 締め切り日は1日だけ前（11/12）で欄は 24:00', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK, { extra: { items: { m4: TIMED.m4 } } })
+        await openTimedDetail(page, 'm4')
+        const end = page.getByTestId('item-end-time')
+        await end.tap()
+        await end.fill('')
+        expect(await imeType(page, '0')).toBe(true)
+        const visibility = (state: 'hidden' | 'visible') =>
+          page.evaluate((s) => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s })
+            document.dispatchEvent(new Event('visibilitychange'))
+          }, state)
+        // 裏に回る時に、打ちかけの時刻を決める（src/store/lifecycle.ts）
+        await visibility('hidden')
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        await page.waitForTimeout(100)
+        await visibility('visible')
+        await page.locator('.modal h2').first().tap()
+        await expect(end).toHaveValue('24:00')
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        await page.getByTestId('modal-close').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        await page.waitForTimeout(400)
+        expect(await whenOf(page, 'm4')).toBe('2026-11-10..2026-11-12 09:00-24:00')
+        expect(await imeStuck(page)).toBe(false)
+      })
+
+      for (const next of ['end', 'memo'] as const)
+        test(`詳細の画面: 1日の予定（9:00〜10:00）の開始に 8 を変換の途中のまま、${next === 'end' ? '終了の欄' : 'メモ'}を押す: 変換が終わった後も押した欄にフォーカスがあり${next === 'end' ? '（一覧も開いたまま）' : ''}、続けて打てる`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page)
+          await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+          await openTimedDetail(page, 'o1')
+          const start = page.getByTestId('item-start-time')
+          await start.tap()
+          await start.fill('')
+          expect(await imeType(page, '8')).toBe(true)
+          const target = page.getByTestId(next === 'end' ? 'item-end-time' : 'item-memo')
+          await target.tap()
+          await page.waitForTimeout(300)
+          expect(await imeRefocused(page)).toBe(1)
+          await expect(target).toBeFocused()
+          await expect(start).toHaveValue('8:00')
+          expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-10:00')
+          if (next === 'end') {
+            await expect(page.getByTestId('item-time-list-end')).toBeVisible()
+            await target.fill('')
+            expect(await imeType(page, '1130')).toBe(true)
+            await page.locator('.modal h2').first().tap()
+            await page.waitForTimeout(400)
+            expect(await whenOf(page, 'o1')).toBe('2026-11-10..null 08:00-11:30')
+            await expect(target).toHaveValue('11:30')
+          } else {
+            expect(await imeType(page, 'めも')).toBe(true)
+            await imeConfirm(page)
+            await expect(target).toHaveValue('めも')
+          }
+          expect(await imeStuck(page)).toBe(false)
+        })
     })
   },
 )

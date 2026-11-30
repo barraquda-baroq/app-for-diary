@@ -1,0 +1,67 @@
+// 時刻の欄を乱数で作った手順で動かす（src/test/timeFieldsFuzz.ts。docs/SPEC.md の 12.4・22. の「段階3の2回目の答えの結合の版（c36306b）を
+// 試した答え（入力のキャンセルの後に打てなくなる）」）。iPhone・iPad で変換の途中のまま離れた・選んだ時（WebKit の変換を真似る）と、同じ字を
+// 変換を決めてから打った時で、保存した値・決めた物・欄の字・元に戻すの数が同じこと（違ってよいのは、変換を決めてから打った方が、もう
+// 決めた字を欄に残したまま決め直す、どの端末でも今までどおりの所だけ。onlyPlainRepeats）。どちらも、打てなくならず、押した欄から
+// フォーカスも外れない。Android・PC は、Chromium の変換の3通り（変換を使わない・離れる時に終わりが来る・来ない）で同じになること。
+// 種は、検査で食い違いが見つかった物とその近く（速く終わるように少しだけ。たくさん流す時は generate と runSeq で）
+import { describe, expect, it, vi } from 'vitest'
+import { setupCalendarTests } from '../../../test/renderCalendar'
+import { compare, generate, onlyPlainRepeats, runSeq } from '../../../test/timeFieldsFuzz'
+
+vi.mock('../../../domain/itemInput', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../../../domain/itemInput')>()
+  const { commitLog, realEditTimes } = await import('../../../test/timeFieldsFuzzLog')
+  realEditTimes.fn = m.editTimes as never
+  return {
+    ...m,
+    editTimes: (cur: Parameters<typeof m.editTimes>[0], patch: Parameters<typeof m.editTimes>[1]) => {
+      if (Object.keys(patch).length > 0) commitLog.push({ ...patch })
+      return m.editTimes(cur, patch)
+    },
+  }
+})
+
+setupCalendarTests()
+
+/**
+ * iPhone・iPad の種（223 のほかは c235a69 で食い違った）: 32（1日の予定の終了の ９ で 24:00 を選び、戻って ９00 と打ち足す）・114（終了の 9 の
+ * ままもう一方の欄を押して、そのまま打つ）・223（終了の 000 で離れ、変換が決まる前に戻って打ち直して［登録］）・523（ほかの端末で終了が
+ * 0:00 になった後に、終了の ０ のままもう一方の欄を押す）・537（読めない字のまま離れて戻る）。Android・PC の種 0 は、開始を一覧から選んでから打ち直す
+ */
+const IPHONE_SEEDS = [32, 114, 223, 523, 537]
+const ANDROID_SEEDS = [0]
+
+/** 違ってよい物（plain がもう決めた字を決め直した時の、保存した値・決めた物・欄の字・元に戻すの数） */
+const PLAIN_REPEAT_KINDS = new Set(['stored', 'commits', 'storedMid', 'undo', 'shown'])
+
+describe('時刻の欄: 乱数の手順で、変換の途中のまま離れた時（iPhone・iPad）と変換を決めてから打った時が同じ', () => {
+  it.each(IPHONE_SEEDS)(
+    '種 %i',
+    async (id) => {
+      const seq = generate(id)
+      const a = await runSeq(seq, 'composing')
+      const b = await runSeq(seq, 'plain', a.texts)
+      const allowed = onlyPlainRepeats(a, b) ? PLAIN_REPEAT_KINDS : new Set<string>()
+      const diffs = compare(a, b, { iphone: true }).filter((d) => !allowed.has(d.kind))
+      expect(diffs, JSON.stringify(seq.steps)).toEqual([])
+      // 変換の途中のまま離れた方が、決める回数は多くない
+      expect(a.commits.length).toBeLessThanOrEqual(b.commits.length)
+    },
+    30000,
+  )
+})
+
+describe('時刻の欄: 乱数の手順で、Android・PC の変換の3通りが同じ', () => {
+  it.each(ANDROID_SEEDS)(
+    '種 %i',
+    async (id) => {
+      const seq = generate(id, true)
+      const plain = await runSeq(seq, 'and-plain')
+      for (const mode of ['and-endblur', 'and-noend'] as const) {
+        const r = await runSeq(seq, mode)
+        expect(compare(r, plain, { iphone: false }), `${mode} ${JSON.stringify(seq.steps)}`).toEqual([])
+      }
+    },
+    30000,
+  )
+})
