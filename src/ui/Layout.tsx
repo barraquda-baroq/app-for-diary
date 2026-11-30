@@ -5,7 +5,8 @@
 // iPhone のキーボードの高さ（--kb）を足した。お知らせのボタンは、指で押した時は指を離した時に効く（src/ui/fingerTap.ts）。
 // iPhone・iPad で、ページの欄が日本語の変換の途中（下線の付いたまま）にヘッダーの物（設定の歯車・同期の表示・［MIM］・左のアイコンと
 // 名前）を押した時は、変換が終わってから効かせる（設定・MIM はトップの画面の欄を消す。WebKit が変換を決める前に消すと、その後は
-// どの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts の leaveAfterCompositionEnd）
+// どの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts の leaveAfterCompositionEnd。待っている間にまた押しても、効かせるのは
+// 待っている1つだけ）
 import {
   useCallback,
   useEffect,
@@ -32,7 +33,7 @@ import {
   useToasts,
   type Toast,
 } from '../store/uiStore'
-import { leaveAfterCompositionEnd } from './compositionEnd'
+import { leaveAfterCompositionEnd, waitingForCompositionEnd } from './compositionEnd'
 import { currentPopSource } from './device'
 import { DialogHost, cancelAllDialogs } from './dialogs'
 import { useFingerTap } from './fingerTap'
@@ -118,16 +119,32 @@ export function brandReplaces(pathname: string): boolean {
  * 左のアイコンと名前を押すと、前回のモードの今日を含む期間へ（FRAME-029）。行き先はトップ（#/）で、トップを開くと前回のモードの
  * 今日を含む期間へ置き換わる（FRAME-001）。見ている日も今日にする。幅 380px 未満では名前を出さない
  */
+/** 変換が終わるのを待って、もう一度押すヘッダーの物（1つだけ） */
+let heldHeaderClick: HTMLElement | null = null
+
 /**
  * ヘッダーの物を押した時（click の捕まえる段）: iPhone・iPad でページの欄がまだ変換の途中なら、押した物を効かせずに欄から外し、変換が
  * 終わってからもう一度押す（設定・MIM へ移ると、トップの画面の欄が消える。変換の途中の欄を消すと、その後はどの欄に打っても字が入らなく
- * なる）。Android・PC は今までどおりすぐ
+ * なる）。待っている間にヘッダーの物をまた押しても効かせない（待っている1つだけを、変換が終わってから1回だけ押す。前は押した数だけ
+ * 押し直したので、設定・MIM を2回積んだ。もう押し直せない時（押した物が消えた・待つのをやめた）は、待っている物を忘れて今までどおり）。
+ * Android・PC は今までどおりすぐ
  */
 function holdWhileComposing(e: ReactMouseEvent<HTMLElement>): void {
   if (currentPopSource() !== 'edge-flick') return
   const target = (e.target as Element).closest('a, button')
   if (!(target instanceof HTMLElement)) return
-  if (!leaveAfterCompositionEnd(() => target.isConnected && target.click())) return
+  if (heldHeaderClick && heldHeaderClick.isConnected && waitingForCompositionEnd()) {
+    e.preventDefault()
+    e.stopPropagation()
+    return
+  }
+  heldHeaderClick = null
+  const again = () => {
+    if (heldHeaderClick === target) heldHeaderClick = null
+    if (target.isConnected) target.click()
+  }
+  if (!leaveAfterCompositionEnd(again)) return
+  heldHeaderClick = target
   e.preventDefault()
   e.stopPropagation()
 }

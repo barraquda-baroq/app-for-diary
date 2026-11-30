@@ -19,12 +19,34 @@ export function widthClassOf(width: number): WidthClass {
   return 'S'
 }
 
+/** M の境（S↔M）を越えても中の欄を作り直さない所の印（data-width-keep="M"。積む並べ方のリスト・デイリー） */
+export const WIDTH_KEEP_ATTR = 'data-width-keep'
+export const WIDTH_KEEP_M = { [WIDTH_KEEP_ATTR]: 'M' } as const
+
 /**
- * holdWhileComposing: 替わった時に、iPhone・iPad でページの欄が日本語の変換の途中（下線の付いたまま）なら、欄から外して変換が
- * 終わってから替える（幅の区分。替わると画面を作り直し、変換の途中の欄が消える。WebKit が変換を決める前に消すと、その後はどの欄に
- * 打っても字が入らなくなる。src/ui/compositionEnd.ts の leaveAfterCompositionEnd。すばやく足すの入力欄は、足さず閉じずに外す）
+ * 幅の区分の境（L: 900px・M: 600px）を越えた時に、欄 el を作り直す・消すか（docs/SPEC.md の 3.2。DOM の作りで見る）。
+ * - 小さな画面（src/ui/Modal。登録・詳細・リストの［詳しく］など）の欄は、どの境でも作り直さない（小さな画面はトップの画面の並べ方の
+ *   外に出し、横のパネルと下からのシートを替えても中を作り直さない）
+ * - トップの画面の欄は、L の境では作り直す（L の並べ方と S・M の積む並べ方を替える）。M の境（S↔M。どちらも積む並べ方）では、
+ *   WIDTH_KEEP_M の印の付いた所（3つのリスト・デイリー）の欄は作り直さず、ほか（ウィークリーは S の縦と M の横を替える。MIM を開いて
+ *   いる時は、S で MIM を全面にしてリストを隠す）は作り直す
+ * - 印の無い所は、作り直す物とみなす（分からない所は待つ）
  */
-export function useMediaQuery(query: string, holdWhileComposing = false): boolean {
+export function remountedByWidth(el: HTMLElement, boundary: 'L' | 'M'): boolean {
+  if (el.closest('[aria-modal="true"]')) return false
+  return !(boundary === 'M' && el.closest(`[${WIDTH_KEEP_ATTR}~="M"]`))
+}
+
+const remountedAtL = (el: HTMLElement) => remountedByWidth(el, 'L')
+const remountedAtM = (el: HTMLElement) => remountedByWidth(el, 'M')
+
+/**
+ * holdFor: 替わった時に、iPhone・iPad でページの欄が日本語の変換の途中（下線の付いたまま）で、holdFor に合う（替えると作り直す・
+ * 消す）なら、欄から外して変換が終わってから替える（幅の区分。WebKit が変換を決める前に欄を作り直す・消すと、その後はどの欄に打っても
+ * 字が入らなくなる。src/ui/compositionEnd.ts の leaveAfterCompositionEnd。すばやく足すの入力欄は、足さず閉じずに外す）。合わない
+ * （作り直さない）欄なら、外さずにすぐ替える（キーボードも変換もそのまま）
+ */
+export function useMediaQuery(query: string, holdFor?: (el: HTMLElement) => boolean): boolean {
   const get = () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false)
   const [matches, setMatches] = useState(get)
   useEffect(() => {
@@ -32,23 +54,23 @@ export function useMediaQuery(query: string, holdWhileComposing = false): boolea
     const mql = window.matchMedia(query)
     const apply = () => setMatches(mql.matches)
     const onChange = () => {
-      if (holdWhileComposing && currentPopSource() === 'edge-flick' && leaveAfterCompositionEnd(apply)) return
+      if (holdFor && currentPopSource() === 'edge-flick' && leaveAfterCompositionEnd(apply, holdFor)) return
       apply()
     }
     apply()
     mql.addEventListener('change', onChange)
     return () => mql.removeEventListener('change', onChange)
-  }, [query, holdWhileComposing])
+  }, [query, holdFor])
   return matches
 }
 
 /**
- * 今の幅の区分（向きを変えた・ウインドウの幅を変えた時はすぐに変わる。iPhone・iPad でページの欄が日本語の変換の途中なら、変換が
- * 終わってから。iPhone も横向きにすると L になる）
+ * 今の幅の区分（向きを変えた・ウインドウの幅を変えた時はすぐに変わる。iPhone・iPad で、替えると作り直す・消す欄が日本語の変換の
+ * 途中なら、変換が終わってから: remountedByWidth。iPhone も横向きにすると L になる）
  */
 export function useWidthClass(): WidthClass {
-  const l = useMediaQuery(`(min-width: ${WIDTH_L}px)`, true)
-  const m = useMediaQuery(`(min-width: ${WIDTH_M}px)`, true)
+  const l = useMediaQuery(`(min-width: ${WIDTH_L}px)`, remountedAtL)
+  const m = useMediaQuery(`(min-width: ${WIDTH_M}px)`, remountedAtM)
   return l ? 'L' : m ? 'M' : 'S'
 }
 

@@ -11,6 +11,7 @@
 // data-testid は段階0のまま（list-{リスト}・-count・-fold・-body。common/testIds.ts）
 import { useId, type MouseEvent, type ReactNode } from 'react'
 import { usePrefs, useStackedLists, type ListKey } from '../../../store/uiStore'
+import { WIDTH_KEEP_ATTR } from '../../../ui/hooks'
 import { DownIcon } from '../../../ui/icons'
 import { LIST_INFO } from '../listInfo'
 import { listTestIds } from './testIds'
@@ -55,11 +56,16 @@ export interface ListSectionProps {
   headingId?: string
   /** 開いている間だけ見出しの右に出す物（Routine List の［すべて開く／畳む］） */
   headerExtra?: ReactNode
+  /**
+   * S↔M に幅の区分が替わっても中の欄を作り直さない（S・M の積む並べ方で、MIM を全面にしない時。iPhone・iPad で変換の途中の欄が
+   * あっても、外さずに並べ直す。src/ui/hooks.ts の remountedByWidth）
+   */
+  keepAcrossM?: boolean
   /** 中身（入力欄・行・「済み n件」。各リストの *ListBody） */
   children?: ReactNode
 }
 
-export function ListSection({ list, stacked, count, id, headingId, headerExtra, children }: ListSectionProps) {
+export function ListSection({ list, stacked, count, id, headingId, headerExtra, keepAcrossM, children }: ListSectionProps) {
   const info = LIST_INFO[list]
   const baseId = useId()
   const titleId = headingId ?? `${baseId}-title`
@@ -81,6 +87,7 @@ export function ListSection({ list, stacked, count, id, headingId, headerExtra, 
       aria-labelledby={titleId}
       data-list={list}
       data-collapsed={collapsed}
+      {...{ [WIDTH_KEEP_ATTR]: keepAcrossM ? 'M' : undefined }}
       data-testid={listTestIds.section(list)}
     >
       <div className="list-head" onClick={onHeadClick}>

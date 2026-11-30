@@ -18,7 +18,7 @@ import { flushAllDrafts } from '../../store/draftRegistry'
 import { FakeWindow } from '../../test/fakeHistoryWindow'
 import { renderAt, setTestMedia, setupCalendarTests } from '../../test/renderCalendar'
 import { imitateWebkitIme, type WebkitIme, type WebkitImeOptions } from '../../test/webkitIme'
-import { deferUntilCompositionEnd } from '../../ui/compositionEnd'
+import { deferUntilCompositionEnd, leaveAfterCompositionEnd } from '../../ui/compositionEnd'
 import * as device from '../../ui/device'
 import { screenOf } from '../calendar/common/calendarHistory'
 import { testIds } from '../calendar/common/testIds'
@@ -2562,20 +2562,52 @@ describe('WebKit の変換のまね: すばやく足すを変換の途中のま�
    * 向きを変えられる画面を開く（ページのフォーカスは窓に残る: 欄から外しても document.hasFocus は true。jsdom は欄の blur の後に
    * false を返すので、ここで決める）
    */
-  async function openRotatable(path: string, android = false) {
+  async function openRotatable(path: string, android = false, px = 412) {
     const rotate = rotatable()
-    if (android) await openAndroidTop(path, 412)
-    else await openTop(path, 412)
+    if (android) await openAndroidTop(path, px)
+    else await openTop(path, px)
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     return rotate
   }
 
+  for (const [from, to] of [
+    [412, 700],
+    [700, 412],
+  ] as const)
+    for (const late of [40, 250])
+      for (const confirmFirst of [false, true])
+        it(`日 ${from}→${to} px（S・M のデイリーは同じ物を並べ直すだけで、すばやく足すは作り直さない。lateMs ${late}${confirmFirst ? '・変換を決めてから' : ''}）: 待たず外さずに並べ直し、同じ入力欄にフォーカスが残って続けて打てる。決めて Enter で かいぎを を1回だけ足す（変換を決めてから向きを変えた時と同じ）`, async () => {
+          const ime = webkit({ lateMs: late })
+          const rotate = await openRotatable('/day/2026-11-10', false, from)
+          fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
+          const q = quick()!
+          if (confirmFirst) expect(typeAndConfirm(ime, q, 'かいぎ')).toBe('かいぎ')
+          else expect(compose(ime, q, 'かいぎ')).toBe(true)
+          act(() => rotate(to))
+          expect(width()).toBe(to === 700 ? 'M' : 'S')
+          await settle()
+          await wait(late + 300)
+          expect(count('かいぎ'), '向きを変えただけでは足さない').toBe(0)
+          expect(quick()).toBe(q)
+          expect(document.activeElement).toBe(q)
+          expect(ime.refocused()).toBe(0)
+          expect(ime.stuck()).toBe(false)
+          // 続けて打つ（変換の途中なら同じ変換の続き）
+          act(() => void ime.type(q, confirmFirst ? 'を' : 'かいぎを'))
+          act(() => void ime.confirm())
+          expect(q.value).toBe('かいぎを')
+          fireEvent.keyDown(q, { key: 'Enter' })
+          expect(count('かいぎを')).toBe(1)
+          expect(count('かいぎ')).toBe(0)
+          expect(ime.stuck()).toBe(false)
+        })
+
   for (const late of [40, 250])
     for (const confirmFirst of [false, true])
-      it(`日 S→M（412→700 px。すばやく足すは残る。lateMs ${late}${confirmFirst ? '・変換を決めてから' : ''}）: 足さず、すばやく足すは かいぎ のまま開いていて、外を押すと今までどおり足して閉じ、打てなくならない`, async () => {
+      it(`週 S→M（412→700 px。ウィークリーは S の縦と M の横を替えるので、すばやく足すは並べ直しで消える。lateMs ${late}${confirmFirst ? '・変換を決めてから' : ''}）: 足さず、書きかけに残り、打てなくならない`, async () => {
         const ime = webkit({ lateMs: late })
-        const rotate = await openRotatable('/day/2026-11-10')
-        fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
+        const rotate = await openRotatable('/week/2026-11-08')
+        fireEvent.click(screen.getByTestId(testIds.weekAdd('2026-11-12', 'work')))
         const q = quick()!
         if (confirmFirst) expect(typeAndConfirm(ime, q, 'かいぎ')).toBe('かいぎ')
         else expect(compose(ime, q, 'かいぎ')).toBe(true)
@@ -2584,81 +2616,81 @@ describe('WebKit の変換のまね: すばやく足すを変換の途中のま�
         await wait(late + 300)
         expect(width()).toBe('M')
         expect(count('かいぎ'), '向きを変えただけでは足さない').toBe(0)
-        expect(quick()).toBe(q)
-        expect(q.value).toBe('かいぎ')
+        expect(localStorage.getItem('diary-studio:draft:quick:2026-11-12:work')).toContain('かいぎ')
         expect(ime.stuck()).toBe(false)
-        // 外を押す: 今までどおり（変換を決めてから向きを変えた時と同じく）足して閉じる
-        await tap(document.querySelector('.app-header') as HTMLElement)
-        await settle()
-        expect(count('かいぎ')).toBe(1)
-        expect(quick()).toBeNull()
-        expect(ime.stuck()).toBe(false)
+        await routineStillTakesText(ime)
       })
 
-  it.each([40, 250])(
-    '日 S→M（lateMs %i）: 向きを変えた後にすばやく足すを押して続けて打つと、その欄に入り Enter で足せる',
-    async (late) => {
-      const ime = webkit({ lateMs: late })
-      const rotate = await openRotatable('/day/2026-11-10')
-      fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
-      const q = quick()!
-      expect(compose(ime, q, 'かいぎ')).toBe(true)
-      act(() => rotate(700))
-      await settle()
-      await wait(late + 300)
-      expect(count('かいぎ')).toBe(0)
-      await tap(q)
-      act(() => q.focus())
-      expect(compose(ime, q, 'を')).toBe(true)
-      act(() => void ime.confirm())
-      fireEvent.keyDown(q, { key: 'Enter' })
-      expect(count('かいぎを')).toBe(1)
-      expect(count('かいぎ')).toBe(0)
-      expect(ime.stuck()).toBe(false)
-    },
-  )
-
-  for (const confirmFirst of [false, true])
-    it(`日 S→M（lateMs 40${confirmFirst ? '・変換を決めてから' : ''}）: 向きを変えた後に［足す］を押すと、その場で かいぎ を1回だけ足す`, async () => {
-      const ime = webkit({ lateMs: 40 })
-      const rotate = await openRotatable('/day/2026-11-10')
-      fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
-      const q = quick()!
-      if (confirmFirst) expect(typeAndConfirm(ime, q, 'かいぎ')).toBe('かいぎ')
-      else expect(compose(ime, q, 'かいぎ')).toBe(true)
-      act(() => rotate(700))
-      await settle()
-      await wait(300)
-      expect(count('かいぎ')).toBe(0)
-      await tap(screen.getByTestId(testIds.quickAddButton))
-      expect(count('かいぎ')).toBe(1)
-      await wait(300)
-      expect(count('かいぎ')).toBe(1)
-      expect(quick()).toBe(q)
-      expect(q.value).toBe('')
-      expect(ime.stuck()).toBe(false)
-    })
-
-  it('日 S→M（lateMs 250）: 変換が終わるのを待っている間に端から払うと、払った時と同じく足さずに閉じて打った字も捨て、打てなくならない', async () => {
+  it('週 S→M（lateMs 250）: 変換が終わるのを待っている間に端から払うと、払った時と同じく足さずに閉じて打った字も捨て、打てなくならない', async () => {
     const ime = webkit({ lateMs: 250 })
     const rotate = rotatable()
-    const { history } = await openTop('/day/2026-11-10', 412)
+    const { history } = await openTop('/week/2026-11-08', 412)
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
+    fireEvent.click(screen.getByTestId(testIds.weekAdd('2026-11-12', 'work')))
     const q = quick()!
     expect(compose(ime, q, 'かいぎ')).toBe(true)
     act(() => rotate(700))
     await wait(20)
+    // 変換が終わるまで並べ直さない（まだ S の週の中にある）
     expect(q.isConnected).toBe(true)
+    expect(width()).toBe('S')
     act(() => history.flick(1))
     await settle()
     await wait(400)
     expect(width()).toBe('M')
     expect(quick()).toBeNull()
     expect(count('かいぎ')).toBe(0)
-    expect(localStorage.getItem('diary-studio:draft:quick:2026-11-10:work')).toBeNull()
+    expect(localStorage.getItem('diary-studio:draft:quick:2026-11-12:work')).toBeNull()
     expect(ime.stuck()).toBe(false)
     await routineStillTakesText(ime)
+  })
+
+  it.each([40, 250])(
+    '日（lateMs %i）: 画面を替える前に外した（leaveAfterCompositionEnd）のに、替えた後もすばやく足すが残った時は、足さず閉じずに開いたまま。［足す］を押すとその場で かいぎ を1回だけ足す',
+    async (late) => {
+      const ime = webkit({ lateMs: late })
+      await openRotatable('/day/2026-11-10')
+      fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
+      const q = quick()!
+      expect(compose(ime, q, 'かいぎ')).toBe(true)
+      let ran = 0
+      act(() => {
+        expect(leaveAfterCompositionEnd(() => ran++)).toBe(true)
+      })
+      expect(document.activeElement).not.toBe(q)
+      await settle()
+      await wait(late + 300)
+      expect(ran).toBe(1)
+      expect(count('かいぎ'), '外しただけでは足さない').toBe(0)
+      expect(quick()).toBe(q)
+      expect(q.value).toBe('かいぎ')
+      expect(ime.stuck()).toBe(false)
+      await tap(screen.getByTestId(testIds.quickAddButton))
+      expect(count('かいぎ')).toBe(1)
+      await wait(300)
+      expect(count('かいぎ')).toBe(1)
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it('日（lateMs 250）: 画面を替える前に外した後もすばやく足すが残った時、入力欄を押して続けて打つと、その欄に入り Enter で足せる', async () => {
+    const ime = webkit({ lateMs: 250 })
+    await openRotatable('/day/2026-11-10')
+    fireEvent.click(screen.getByTestId(testIds.dayAdd('work')))
+    const q = quick()!
+    expect(compose(ime, q, 'かいぎ')).toBe(true)
+    act(() => void leaveAfterCompositionEnd(() => {}))
+    await settle()
+    await wait(550)
+    expect(count('かいぎ')).toBe(0)
+    await tap(q)
+    act(() => q.focus())
+    expect(compose(ime, q, 'を')).toBe(true)
+    act(() => void ime.confirm())
+    fireEvent.keyDown(q, { key: 'Enter' })
+    expect(count('かいぎを')).toBe(1)
+    expect(count('かいぎ')).toBe(0)
+    expect(ime.stuck()).toBe(false)
   })
 
   for (const late of [40, 250])
@@ -2744,4 +2776,361 @@ describe('WebKit の変換のまね: ［詳しく］の欄を変換の途中の�
       expect(ime.stuck()).toBe(false)
     },
   )
+})
+
+describe('WebKit の変換のまね: 小さな画面の欄を変換の途中のまま向きを変える（小さな画面は並べ直しても欄を作り直さないので、外さずに並べ直す。iPhone・iPad）', () => {
+  /** 小さな画面の欄（開き方・欄・保存される物・前の字） */
+  interface SheetField {
+    name: string
+    testId: string
+    sheet?: object
+    stored?: () => string
+    before: string
+  }
+  const FIELDS: SheetField[] = [
+    { name: '登録の画面の件名', testId: testIds.itemTitle, before: '' },
+    {
+      name: '詳細の画面の件名',
+      testId: testIds.itemTitle,
+      sheet: { kind: 'detail', id: 'a' },
+      stored: () => getData().items.a.title,
+      before: '資料づくり',
+    },
+    {
+      name: '詳細の画面のメモ',
+      testId: testIds.itemMemo,
+      sheet: { kind: 'detail', id: 'a' },
+      stored: () => getData().items.a.memo,
+      before: '',
+    },
+    {
+      name: '詳細の画面の依頼者',
+      testId: testIds.itemRequester,
+      sheet: { kind: 'detail', id: 'a' },
+      stored: () => getData().items.a.requester,
+      before: 'さとう',
+    },
+    {
+      name: 'Task List の［詳しく］の件名',
+      testId: testIds.itemTitle,
+      sheet: { kind: 'detail', id: 't1', from: 'task' },
+      stored: () => getData().items.t1.title,
+      before: '見積もりの返事',
+    },
+    {
+      name: 'Routine List の［詳しく］の名前',
+      testId: routinePanelTestIds.title,
+      sheet: { kind: 'routine', id: 'r1' },
+      stored: () => getData().routines.r1.title,
+      before: '朝の体操',
+    },
+    {
+      name: 'Favorite List の［詳しく］の中身',
+      testId: favoritePanelTestIds.text,
+      sheet: { kind: 'favorite', id: 'f1' },
+      stored: () => getData().favorites.f1.text,
+      before: '積んでいる本を読む',
+    },
+  ]
+  const PX = { S: 412, M: 700, L: 1400 } as const
+  const TURNS = [
+    ['S', 'M'],
+    ['M', 'S'],
+    ['S', 'L'],
+    ['L', 'S'],
+    ['M', 'L'],
+    ['L', 'M'],
+  ] as const
+  const width = () => screen.getByTestId('top-page').getAttribute('data-width')
+
+  /** 向きを変えられる画面を from の幅で開き、小さな画面を開いてその欄を返す */
+  async function openField(f: SheetField, from: keyof typeof PX) {
+    const rotate = rotatable()
+    const r = await openTop('/week/2026-11-08', PX[from])
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    if (f.sheet) await openSheet(r.router, f.sheet)
+    else {
+      fireEvent.click(screen.getByTestId(testIds.calAdd))
+      await frame()
+    }
+    return { ...r, rotate, el: screen.getByTestId(f.testId) as HTMLInputElement | HTMLTextAreaElement }
+  }
+
+  for (const f of FIELDS)
+    for (const [from, to] of TURNS)
+      it(`${f.name}（${from}→${to}）: 同じ欄のままフォーカスが残り、変換が続く（並べ直しで欄を作り直していたら、打てなくなる）。続けて打って決めた字が欄に入る`, async () => {
+        const ime = webkit({ lateMs: 40 })
+        const { rotate, el } = await openField(f, from)
+        expect(compose(ime, el, 'かいぎ')).toBe(true)
+        act(() => rotate(PX[to]))
+        // 待たずに並べ直す
+        expect(width()).toBe(to)
+        await settle()
+        await wait(300)
+        expect(screen.getByTestId(f.testId), '小さな画面の欄は作り直さない').toBe(el)
+        expect(document.activeElement).toBe(el)
+        expect(ime.refocused()).toBe(0)
+        expect(ime.mark()?.el).toBe(el)
+        expect(ime.stuck()).toBe(false)
+        let ok = false
+        act(() => {
+          ok = ime.type(el, 'かいぎを')
+        })
+        expect(ok).toBe(true)
+        act(() => void ime.confirm())
+        expect(el.value).toBe(`${f.before}かいぎを`)
+        expect(ime.stuck()).toBe(false)
+      })
+
+  for (const late of [40, 250])
+    for (const confirmFirst of [false, true])
+      for (const f of FIELDS.filter((x) => x.stored && x.testId !== testIds.itemRequester))
+        it(`${f.name}（S→L・lateMs ${late}${confirmFirst ? '・変換を決めてから' : ''}）: 向きを変えてから を を打って決め、外を押すと ${f.before}かいぎを を保存する（変換を決めてから向きを変えた時と同じ）`, async () => {
+          const ime = webkit({ lateMs: late })
+          const { rotate, el } = await openField(f, 'S')
+          if (confirmFirst) expect(typeAndConfirm(ime, el, 'かいぎ')).toBe(`${f.before}かいぎ`)
+          else expect(compose(ime, el, 'かいぎ')).toBe(true)
+          act(() => rotate(PX.L))
+          await settle()
+          await wait(late + 300)
+          expect(document.activeElement).toBe(el)
+          act(() => void ime.type(el, confirmFirst ? 'を' : 'かいぎを'))
+          act(() => void ime.confirm())
+          await tap(document.querySelector('.modal h2') as HTMLElement)
+          await settle()
+          await wait(late + 700)
+          expect(f.stored!()).toBe(`${f.before}かいぎを`)
+          expect(ime.stuck()).toBe(false)
+        })
+
+  it('Android・PC（OS の［戻る］）: 詳細の画面の件名に変換の途中の字を打ったまま幅の区分が替わると、今までどおりその場で並べ直し、欄にフォーカスが残る', async () => {
+    const rotate = rotatable()
+    const { router } = await openAndroidTop('/week/2026-11-08', PX.S)
+    await openSheet(router, { kind: 'detail', id: 'a' })
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    act(() => title.focus())
+    fireEvent.compositionStart(title)
+    fireEvent.change(title, { target: { value: '資料づくりかいぎ' } })
+    act(() => rotate(PX.L))
+    expect(width()).toBe('L')
+    expect(document.activeElement).toBe(title)
+    expect(screen.getByTestId(testIds.itemTitle)).toBe(title)
+    fireEvent.compositionEnd(title)
+  })
+})
+
+describe('WebKit の変換のまね: リストの欄を変換の途中のまま S↔M に向きを変える（S も M も縦に積む並べ方で、リストの欄は作り直さないので、外さずに並べ直す。iPhone・iPad）', () => {
+  const width = () => screen.getByTestId('top-page').getAttribute('data-width')
+  /** リストの欄（開き方と前の字） */
+  const CASES = [
+    { name: 'Task List の入力欄', open: async () => (await openList('task'), field('task')), before: '' },
+    { name: 'Routine List の入力欄', open: async () => (await openList('routine'), field('routine')), before: '' },
+    { name: 'Favorite List の入力欄', open: async () => (await openList('favorite'), field('favorite')), before: '' },
+    {
+      name: 'Task List の行の中の直し',
+      open: async () => {
+        await openList('task')
+        fireEvent.click(screen.getByTestId(listTestIds.rowTitle('task', 't1')))
+        return screen.getByTestId(listTestIds.rowEdit('task', 't1')) as HTMLInputElement
+      },
+      before: '見積もりの返事',
+    },
+    {
+      name: 'Task List の［依頼者］の欄',
+      open: async () => {
+        await openList('task')
+        fireEvent.change(field('task'), { target: { value: '見積もり' } })
+        fireEvent.click(screen.getByTestId(listTestIds.taskChip('requester')))
+        await frame()
+        return screen.getByTestId(taskTestIds.chipRequesterInput) as HTMLInputElement
+      },
+      before: '',
+    },
+  ]
+  for (const c of CASES)
+    for (const [from, to] of [
+      [412, 700],
+      [700, 412],
+    ] as const)
+      it(`${c.name}（${from}→${to} px）: 同じ欄のままフォーカスが残り、変換が続く。続けて打って決めた字が欄に入る`, async () => {
+        const ime = webkit({ lateMs: 40 })
+        const rotate = rotatable()
+        await openTop('/week/2026-11-08', from)
+        vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+        const el = await c.open()
+        expect(compose(ime, el, 'かいぎ')).toBe(true)
+        act(() => rotate(to))
+        expect(width()).toBe(to === 700 ? 'M' : 'S')
+        await settle()
+        await wait(300)
+        expect(el.isConnected, 'リストの欄は作り直さない').toBe(true)
+        expect(document.activeElement).toBe(el)
+        expect(ime.refocused()).toBe(0)
+        expect(ime.mark()?.el).toBe(el)
+        expect(ime.stuck()).toBe(false)
+        act(() => void ime.type(el, 'かいぎを'))
+        act(() => void ime.confirm())
+        expect(el.value).toBe(`${c.before}かいぎを`)
+        expect(ime.stuck()).toBe(false)
+      })
+
+  it.each([40, 250])(
+    'Task List の入力欄（S→M・lateMs %i）: 続けて打って決め Enter で かいぎを の Task を1件足す（変換を決めてから向きを変えた時と同じ）',
+    async (late) => {
+      const ime = webkit({ lateMs: late })
+      const rotate = rotatable()
+      await openTop('/week/2026-11-08', 412)
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      await openList('task')
+      const task = field('task')
+      expect(compose(ime, task, 'かいぎ')).toBe(true)
+      act(() => rotate(700))
+      await settle()
+      await wait(late + 300)
+      act(() => void ime.type(task, 'かいぎを'))
+      act(() => void ime.confirm())
+      fireEvent.keyDown(task, { key: 'Enter' })
+      expect(titles().filter((t) => t === 'かいぎを')).toHaveLength(1)
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it.each([40, 250])(
+    'MIM を開いた M の Task List の入力欄（M→S・lateMs %i。S は MIM を全面にしてリストを隠す）: 欄から外して変換が終わってから並べ直し、打てなくならない',
+    async (late) => {
+      const ime = webkit({ lateMs: late })
+      const rotate = rotatable()
+      await openTop('/mim', 700)
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      await openList('task')
+      const task = field('task')
+      expect(compose(ime, task, 'かいぎ')).toBe(true)
+      act(() => rotate(412))
+      // 変換が終わるまで並べ直さない（リストの欄はまだある）
+      expect(width()).toBe('M')
+      expect(task.isConnected).toBe(true)
+      expect(document.activeElement).not.toBe(task)
+      await settle()
+      await wait(late + 300)
+      expect(width()).toBe('S')
+      expect(task.isConnected).toBe(false)
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it('Task List の入力欄（S→L・412→1400 px。L は右の列に並べ直すので欄を作り直す）: 欄から外して変換が終わってから並べ直し、打てなくならない', async () => {
+    const ime = webkit({ lateMs: 40 })
+    const rotate = rotatable()
+    await openTop('/week/2026-11-08', 412)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    await openList('task')
+    const task = field('task')
+    expect(compose(ime, task, 'かいぎ')).toBe(true)
+    act(() => rotate(1400))
+    expect(document.activeElement).not.toBe(task)
+    expect(task.isConnected).toBe(true)
+    await settle()
+    await wait(300)
+    expect(width()).toBe('L')
+    expect(ime.stuck()).toBe(false)
+    expect(field('task').value).toBe('かいぎ')
+  })
+})
+
+describe('WebKit の変換のまね: 変換の終わりを待っている間に、ヘッダーの物をもう一度押す（待っている1つだけを、変換が終わってから効かせる。iPhone・iPad）', () => {
+  for (const confirmFirst of [false, true])
+    it(`設定の歯車を2回押す（2回目は 120ms 後・lateMs 250${confirmFirst ? '・変換を決めてから' : ''}）: 設定は1回だけ開き、端から払って1つ戻るとカレンダー（変換を決めてから押した時と同じ）`, async () => {
+      await import('../appSettings/AppSettingsPage')
+      const ime = webkit({ lateMs: 250 })
+      const { router, history } = await openTop()
+      const depth0 = history.shape().depth
+      await openList('task')
+      expect(compose(ime, field('task'), 'かいぎ')).toBe(true)
+      if (confirmFirst) act(() => void ime.confirm())
+      await tap(screen.getByTestId('open-settings'), 30)
+      await wait(120)
+      await tap(screen.getByTestId('open-settings'), 30)
+      await settle()
+      await wait(450)
+      expect(router.state.location.pathname).toBe('/settings')
+      expect(history.shape().depth).toBe(depth0 + 1)
+      act(() => history.flick(-1))
+      await settle()
+      await wait(200)
+      expect(router.state.location.pathname).toBe('/week/2026-11-08')
+      expect(ime.stuck()).toBe(false)
+    })
+
+  it('［MIM］を2回押す（2回目は 120ms 後・lateMs 250）: MIM を1回だけ開き（2回目で閉じない）、端から払って1つ戻るとカレンダー', async () => {
+    const ime = webkit({ lateMs: 250 })
+    const { router, history } = await openTop()
+    const depth0 = history.shape().depth
+    await openList('task')
+    expect(compose(ime, field('task'), 'かいぎ')).toBe(true)
+    await tap(screen.getByTestId('open-mim'), 30)
+    await wait(120)
+    await tap(screen.getByTestId('open-mim'), 30)
+    await settle()
+    await wait(450)
+    expect(router.state.location.pathname).toBe('/mim')
+    expect(history.shape().depth).toBe(depth0 + 1)
+    act(() => history.flick(-1))
+    await settle()
+    await wait(200)
+    expect(router.state.location.pathname).toBe('/week/2026-11-08')
+    expect(ime.stuck()).toBe(false)
+  })
+
+  it('変換の終わりが来ないまま（0.3秒で終わったとみなす）、設定の歯車を 150ms 後にもう一度押す: 設定は1回だけ開く', async () => {
+    await import('../appSettings/AppSettingsPage')
+    const ime = webkit({ lateMs: 40 })
+    const { router, history } = await openTop()
+    const depth0 = history.shape().depth
+    await openList('task')
+    expect(compose(ime, field('task'), 'かいぎ')).toBe(true)
+    await tap(screen.getByTestId('open-settings'), 30)
+    act(() => ime.drop())
+    await wait(150)
+    await tap(screen.getByTestId('open-settings'), 30)
+    await wait(500)
+    await frame()
+    expect(router.state.location.pathname).toBe('/settings')
+    expect(history.shape().depth).toBe(depth0 + 1)
+  })
+
+  it('待っている物が効かなくなった（すばやく足すが変換の終わりを待っている間に、ほかの所で週が替わってすばやく足すが消えた）後は、次にヘッダーの物を押すとすぐ効く', async () => {
+    await import('../appSettings/AppSettingsPage')
+    const ime = webkit({ lateMs: 250 })
+    const { router } = await openTop()
+    fireEvent.click(screen.getByTestId(testIds.weekAdd('2026-11-12', 'work')))
+    const q = screen.getByTestId(testIds.quickAddInput) as HTMLInputElement
+    expect(compose(ime, q, 'かいぎ')).toBe(true)
+    // 押す前に入力欄から外れない click（読み上げの操作など）: すばやく足すが自分で外して、変換の終わりを待つ
+    act(() => void fireEvent.click(screen.getByTestId('open-settings')))
+    expect(document.activeElement).not.toBe(q)
+    await wait(60)
+    // 待っている間にほかの所で前の週へ（すばやく足すが消えて待つのをやめ、待っていた設定はもう効かない）
+    await act(async () => router.navigate('/week/2026-11-01', { replace: true }))
+    await settle()
+    await wait(450)
+    expect(router.state.location.pathname).toBe('/week/2026-11-01')
+    expect(screen.queryByTestId(testIds.quickAddInput)).toBeNull()
+    await tap(screen.getByTestId('open-settings'), 30)
+    await settle()
+    await wait(100)
+    expect(router.state.location.pathname).toBe('/settings')
+  })
+
+  it('Android・PC（OS の［戻る］）: 入力欄に変換の途中の字を打ったまま設定の歯車を押すと、今までどおりその場で開く', async () => {
+    await import('../appSettings/AppSettingsPage')
+    const { router } = await openAndroidTop()
+    await openList('task')
+    const task = field('task')
+    act(() => task.focus())
+    fireEvent.compositionStart(task)
+    fireEvent.change(task, { target: { value: 'かいぎ' } })
+    await tap(screen.getByTestId('open-settings'), 30)
+    expect(router.state.location.pathname).toBe('/settings')
+    fireEvent.compositionEnd(document.body)
+  })
 })

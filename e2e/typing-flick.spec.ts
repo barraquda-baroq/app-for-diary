@@ -27,6 +27,7 @@ import {
   goBack,
   historyCalls,
   historySettled,
+  historyShape,
   iosCancelledTouch,
   spyHistory,
 } from './helpers'
@@ -1135,6 +1136,21 @@ const focusedId = (page: Page) =>
     if (!el || el === document.body) return 'body'
     return el.getAttribute('data-testid') ?? el.tagName
   })
+/** 欄に印を付ける（向きを変えた後も同じ欄か＝作り直していないかを見る） */
+const markField = (target: Locator) =>
+  target.evaluate((el) => {
+    ;(el as HTMLElement & { __fix9a?: boolean }).__fix9a = true
+  })
+const sameField = (target: Locator) =>
+  target.evaluate((el) => (el as HTMLElement & { __fix9a?: boolean }).__fix9a === true && el.isConnected)
+
+/** 押した所（指で押して離す） */
+async function fingerTapAt(page: Page, target: Locator) {
+  const box = await target.boundingBox()
+  if (!box) throw new Error('押す物が見えません')
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+}
+
 /** Task（リストに出す物）の「件名|依頼者」 */
 const listedTasks = (page: Page) =>
   page.evaluate(() =>
@@ -1293,6 +1309,66 @@ test.describe(
         await expect(memo).toHaveValue('前のメモめもを')
       })
 
+      for (const confirmFirst of [false, true])
+        test(`Task List の入力欄に かいぎ を${confirmFirst ? '打って決めてから' : '変換の途中のまま'}設定の歯車を2回押す（2回目は 120ms 後・lateMs 250）: 設定は1回だけ開き（履歴の深さは変換を決めてから押した時と同じ）、端から払って1つ戻るとカレンダー`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs: 250 })
+          await openLists(page, WEEK)
+          // 設定の画面の部品を先に読んでおく（2回目に開く時と同じく、押すとすぐ替わる）
+          await page.getByTestId('open-settings').click()
+          await expect.poll(() => page.evaluate(() => location.hash)).toBe('#/settings')
+          await page.getByTestId('brand').click()
+          await page.goto(`#${WEEK}`)
+          await expect(page.getByTestId('top-page')).toBeVisible()
+          await historySettled(page)
+          const depth0 = (await historyShape(page))?.depth
+          await openStackedList(page, 'task')
+          await listInput(page, 'task').click()
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          if (confirmFirst) await imeConfirm(page)
+          const gear = page.getByTestId('open-settings').first()
+          await fingerTapAt(page, gear)
+          await page.waitForTimeout(120)
+          await fingerTapAt(page, gear)
+          await page.waitForTimeout(750)
+          await historySettled(page)
+          expect(await hashOf(page)).toBe('/settings')
+          expect((await historyShape(page))?.depth, '設定は1回だけ積む').toBe((depth0 ?? 0) + 1)
+          await edgeFlick(page, 'left')
+          await historySettled(page)
+          await expect.poll(() => hashOf(page)).toBe(WEEK)
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+        })
+
+      for (const lateMs of [40, 250])
+        for (const confirmFirst of [false, true])
+          test(`詳細の画面の件名に かいぎ を${confirmFirst ? '打って決めてから' : '変換の途中のまま'}横向きにする（956×440 は L。小さな画面の欄は並べ直しても作り直さない。lateMs ${lateMs}）: 件名にフォーカスが残り、続けて を を打って決め、外を押すと 面談かいぎを を保存する（変換を決めてから向きを変えた時と同じ）`, async ({
+            page,
+          }) => {
+            await installWebkitIme(page, { lateMs })
+            await openLists(page, WEEK, { extra: { items: { o1: TIMED.o1 } } })
+            await openTimedDetail(page, 'o1')
+            const title = page.getByTestId('item-title')
+            await title.tap()
+            await expect(title).toBeFocused()
+            await markField(title)
+            expect(await imeType(page, 'かいぎ')).toBe(true)
+            if (confirmFirst) await imeConfirm(page)
+            await page.setViewportSize({ width: 956, height: 440 })
+            await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'L')
+            await page.waitForTimeout(lateMs + 500)
+            expect(await sameField(title), '件名の欄は作り直さない').toBe(true)
+            expect(await focusedId(page), 'フォーカスは件名のまま').toBe('item-title')
+            expect(await imeRefocused(page)).toBe(0)
+            expect(await imeType(page, confirmFirst ? 'を' : 'かいぎを'), '件名に続けて字が入る').toBe(true)
+            await imeConfirm(page)
+            await expect(title).toHaveValue('面談かいぎを')
+            await page.locator('.modal h2').first().tap()
+            await expect.poll(() => page.evaluate(() => window.__ds.getData().items.o1?.title)).toBe('面談かいぎを')
+            expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+          })
+
       test('Task List の入力欄に かいぎ を変換の途中のまま横向きにする（956×440 は L）: 変換が終わってから L にし、打てなくならない', async ({
         page,
       }) => {
@@ -1334,7 +1410,7 @@ test.describe(
     test.describe('iPhone 390×844（縦は S・横は M）', () => {
       test.use({ userAgent: IPHONE_UA, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
       for (const lateMs of [40, 250])
-        test(`日のすばやく足すに かいぎ を変換の途中のまま横向きにする（844×390 は M。すばやく足すは残る）: 足さず、かいぎ のまま開いていて、押して続けて打つと足せる（lateMs ${lateMs}）`, async ({
+        test(`日のすばやく足すに かいぎ を変換の途中のまま横向きにする（844×390 は M。S・M のデイリーは同じ物を並べ直すだけで、すばやく足すは作り直さない）: 待たず外さずに並べ直し、入力欄にフォーカスが残って続けて打て、Enter で かいぎを を1回だけ足す（lateMs ${lateMs}）`, async ({
           page,
         }) => {
           await installWebkitIme(page, { lateMs })
@@ -1342,21 +1418,73 @@ test.describe(
           await page.getByTestId('day-add-work').tap()
           const quick = page.getByTestId('quick-add-input')
           await expect(quick).toBeFocused()
+          await markField(quick)
           expect(await imeType(page, 'かいぎ')).toBe(true)
           await page.setViewportSize({ width: 844, height: 390 })
           await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
           await page.waitForTimeout(lateMs + 500)
           expect(await countByTitle(page, 'かいぎ'), '向きを変えただけでは足さない').toBe(0)
-          await expect(quick).toHaveValue('かいぎ')
-          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
-          await quick.tap()
+          expect(await sameField(quick), 'すばやく足すは作り直さない').toBe(true)
           await expect(quick).toBeFocused()
-          expect(await imeType(page, 'を'), 'すばやく足すに字が入る').toBe(true)
+          expect(await imeRefocused(page)).toBe(0)
+          expect(await imeType(page, 'かいぎを'), 'すばやく足すに続けて字が入る').toBe(true)
           await imeConfirm(page)
           await page.keyboard.press('Enter')
           await expect.poll(() => countByTitle(page, 'かいぎを')).toBe(1)
           expect(await countByTitle(page, 'かいぎ')).toBe(0)
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
         })
+
+      for (const lateMs of [40, 250])
+        test(`Task List の入力欄に かいぎ を変換の途中のまま横向きにする（844×390 は M。リストの欄は作り直さない）: 入力欄にフォーカスが残り、続けて打って Enter で かいぎを の Task を1件足す（lateMs ${lateMs}）`, async ({
+          page,
+        }) => {
+          await installWebkitIme(page, { lateMs })
+          await openLists(page, WEEK)
+          await openStackedList(page, 'task')
+          const input = listInput(page, 'task')
+          await input.click()
+          await markField(input)
+          expect(await imeType(page, 'かいぎ')).toBe(true)
+          await page.setViewportSize({ width: 844, height: 390 })
+          await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'M')
+          await page.waitForTimeout(lateMs + 500)
+          expect(await sameField(input), 'Task List の入力欄は作り直さない').toBe(true)
+          await expect(input).toBeFocused()
+          expect(await imeType(page, 'かいぎを'), '入力欄に続けて字が入る').toBe(true)
+          await imeConfirm(page)
+          await page.keyboard.press('Enter')
+          await expect.poll(async () => (await listedTasks(page)).filter((t) => t.startsWith('かいぎを|'))).toHaveLength(1)
+          expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+        })
+    })
+
+    test.describe('iPad 820×1180（縦は M・横は L）', () => {
+      test.use({ userAgent: IPAD_UA, viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true })
+      test('Routine List の［詳しく］の名前に さんぽ を変換の途中のまま横向きにする（1180×820 は L。小さな画面は右の列の上のパネルに替わるだけで、欄は作り直さない）: 名前にフォーカスが残り、続けて打てる', async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK)
+        await openStackedList(page, 'routine')
+        const menu = await openRowMenu(page, 'routine', LIST_IDS.stretch)
+        await menu.getByRole('menuitem', { name: '詳しく' }).click()
+        await historySettled(page)
+        const name = page.getByTestId('routine-panel-title')
+        await name.tap()
+        await expect(name).toBeFocused()
+        await markField(name)
+        expect(await imeType(page, 'さんぽ')).toBe(true)
+        await page.setViewportSize({ width: 1180, height: 820 })
+        await expect(page.getByTestId('top-page')).toHaveAttribute('data-width', 'L')
+        await page.waitForTimeout(500)
+        expect(await sameField(name), '名前の欄は作り直さない').toBe(true)
+        await expect(name).toBeFocused()
+        expect(await imeType(page, 'さんぽを'), '名前に続けて字が入る').toBe(true)
+        await imeConfirm(page)
+        await expect(name).toHaveValue('ストレッチさんぽを')
+        expect(await imeStuck(page), '打てなくなっていない').toBe(false)
+      })
     })
 
     test.describe('iPad 1180×820（L）', () => {

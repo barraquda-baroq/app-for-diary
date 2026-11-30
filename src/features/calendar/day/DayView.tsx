@@ -16,6 +16,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { tapToTimes } from '../../../domain/dayLayout'
 import type { ItemKind } from '../../../domain/types'
+import { WIDTH_KEEP_M } from '../../../ui/hooks'
 import { cls, useCalendarData } from '../common/parts'
 import { useItemSheets } from '../common/sheets'
 import { testIds } from '../common/testIds'
@@ -43,8 +44,9 @@ export function DayView({ viewed, today, width }: ViewProps) {
     [openRegister, viewed],
   )
   const stacked = width === 'S'
+  // S と M は同じ物を並べ直すだけ（すばやく足すを作り直さない。WIDTH_KEEP_M。src/ui/hooks.ts の remountedByWidth）
   return (
-    <div className={cls('dy', stacked && 'is-stacked')} data-width={width} data-testid={testIds.view('day')}>
+    <div className={cls('dy', stacked && 'is-stacked')} data-width={width} {...WIDTH_KEEP_M} data-testid={testIds.view('day')}>
       <DayHead date={vm.head.date} dotted={vm.head.dotted} today={today} off={vm.head.off} />
       <div className="dy-main">
         <div className="dy-list">

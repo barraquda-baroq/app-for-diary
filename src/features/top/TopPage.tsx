@@ -98,12 +98,15 @@ function ListPane({
   count,
   id,
   headingId,
+  keepAcrossM,
 }: {
   list: ListKey
   width: WidthClass
   count: number
   id?: string
   headingId?: string
+  /** S↔M で中の欄を作り直さない（S・M で MIM を開いていない時。src/ui/hooks.ts の remountedByWidth） */
+  keepAcrossM?: boolean
 }) {
   const { Body, HeaderExtra } = LIST_PARTS[list]
   return (
@@ -114,6 +117,7 @@ function ListPane({
       id={id}
       headingId={headingId}
       headerExtra={HeaderExtra ? <HeaderExtra /> : null}
+      keepAcrossM={keepAcrossM}
     >
       <Body width={width} />
     </ListSection>
@@ -470,7 +474,16 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
         </section>
         {!fullMim
           ? LIST_ORDER.map((key) => (
-              <ListPane key={key} list={key} width={width} count={counts[key]} id={paneId(key)} headingId={headingId(key)} />
+              <ListPane
+                key={key}
+                list={key}
+                width={width}
+                count={counts[key]}
+                id={paneId(key)}
+                headingId={headingId(key)}
+                // S↔M でもリストは作り直さない（MIM を開いている時は、S で MIM を全面にしてリストを隠す）
+                keepAcrossM={!mimOpen}
+              />
             ))
           : null}
       </div>

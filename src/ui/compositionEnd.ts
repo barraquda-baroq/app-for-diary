@@ -7,8 +7,8 @@
 // 選んだ時に欄を閉じる・字を書き替える所（行の中の直し・Task List の［依頼者］の欄・時刻の欄・依頼者の候補・詳細の画面のメモを文章に
 // 戻す所）、小さな画面（登録・詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］・［詳しく］の［削除］など。
 // deferUntilCompositionEnd）・別の小さな画面に替える所（複製のお知らせの［開く］。replaceAfterCompositionEnd）、行のチェックなどで
-// その行の欄が消える所（afterLeavingComposition）、ページを替える所（ヘッダーの設定・［MIM］など・向きを変えて幅の区分が替わる所。
-// leaveAfterCompositionEnd。すばやく足すは、足さず閉じずに自分で外す: handleLeaveWhileComposing）は、
+// その行の欄が消える所（afterLeavingComposition）、ページを替える所（ヘッダーの設定・［MIM］など・向きを変えて幅の区分が替わり、
+// 並べ直しで欄を作り直す所。leaveAfterCompositionEnd。すばやく足すは、足さず閉じずに自分で外す: handleLeaveWhileComposing）は、
 // 先に欄からフォーカスを外し、変換が終わってから欄を空にする・閉じる・書き替える・替える（afterCompositionEnd）。欄が残る物（3つの
 // リストの入力欄・件名・メモ・依頼者など）から変換の途中に離れた時は、WebKit が戻したフォーカスをまた外し、人が押したほかの欄へ
 // 変換が終わってから戻す（holdFocusUntilCompositionEnd。戻されるほかの欄は、その間に閉じない: closeUnlessRefocused）。
@@ -368,15 +368,25 @@ export function handleLeaveWhileComposing(fn: (run: () => void) => boolean): () 
 
 /**
  * ページを替える前（ヘッダーの設定の歯車・同期の表示・［MIM］など。トップの画面の欄が消える。向きを変えて幅の区分が替わる。
- * iPhone・iPad）: ページのどこかの欄がまだ変換中なら（押した時に欄から外れても、WebKit はまだ決めていない）、先に欄から外し、変換が
- * 終わってから run を1回だけ呼ぶ（true。その間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す。自分で外す物
- * （handleLeaveWhileComposing）の欄なら、それに任せる）。変換中の欄が無い・外した時に変換が終わった（Chromium）時は何もしない
- * （false。呼んだ側がすぐ run する）
+ * iPhone・iPad）: ページのどこかの欄（of に合う物。幅の区分では、替えると作り直す・消す欄だけ）がまだ変換中なら（押した時に欄から
+ * 外れても、WebKit はまだ決めていない）、先に欄から外し、変換が終わってから run を1回だけ呼ぶ（true。その間に WebKit が変換を
+ * 決めるために戻したフォーカスは、またすぐ外す。自分で外す物（handleLeaveWhileComposing）の欄なら、それに任せる）。変換中の欄が
+ * 無い・合わない・外した時に変換が終わった（Chromium）時は何もしない（false。呼んだ側がすぐ run する）
  */
-export function leaveAfterCompositionEnd(run: () => void): boolean {
+export function leaveAfterCompositionEnd(run: () => void, of: (el: HTMLElement) => boolean = () => true): boolean {
+  const now = composing
+  if (!(now instanceof HTMLElement) || !now.isConnected || !of(now)) return false
   for (const fn of leaveHandlers) if (fn(run)) return true
-  const el = leaveComposing(() => true)
+  const el = leaveComposing(of)
   if (!el) return false
   afterBlurred(el, run)
   return true
+}
+
+/**
+ * 変換の終わりを待っている物があるか（afterCompositionEnd で待っている間。終わり・待つ長さの上限で呼ぶ時と、待つのをやめた時に
+ * 無くなる。待ち始めた物が後で呼ばれるかを見る: 待っている物が1つも無ければ、もう呼ばれない）
+ */
+export function waitingForCompositionEnd(): boolean {
+  return waits.size > 0
 }
