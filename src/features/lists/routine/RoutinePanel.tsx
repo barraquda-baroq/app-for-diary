@@ -7,14 +7,17 @@
 //   新しい決まりで計算し直す（14.2）
 // - 指定（routine/SpecPicker。毎週・毎月・毎年）: 選んだらすぐ。毎年は月と日の両方を選んだ時（片方だけの間は保存しない）
 // - 戻る日の行: 済んでいる間は「11/16（月）に戻ります」（年が違えば年も）。指の端末は行に乗せられないので、ここで見る（開発）
-// - ［削除］: 行の「…」の［削除］と同じ（確かめずにゴミ箱へ・［元に戻す］付きのお知らせ）で、パネルを閉じる
+// - ［削除］: 行の「…」の［削除］と同じ（確かめずにゴミ箱へ・［元に戻す］付きのお知らせ）で、パネルを閉じる（iPhone・iPad で欄が変換の
+//   途中なら、先に欄から外し、変換が終わってから）
 // 開いた時は件名の欄でなく上の所にフォーカスする（スマホでキーボードを開かない。Tab で件名の欄へ）。data-testid は routine-panel
 import { useId, useState } from 'react'
 import { toYmd } from '../../../domain/dates'
 import { returnText, type SpecDraft } from '../../../domain/routineList'
 import { checkDatesOf, effectiveSpec, isRoutineDone, nextResetDay, ROUTINE_CYCLE_LABELS } from '../../../domain/routines'
 import { ROUTINE_CYCLES, type RoutineCycle } from '../../../domain/types'
-import { useApp } from '../../../store/appStore'
+import { getData, useApp } from '../../../store/appStore'
+import { deferUntilCompositionEnd } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { DraftInput } from '../../../ui/DraftField'
 import { useToday } from '../../../ui/hooks'
 import { RepeatIcon, TrashIcon } from '../../../ui/icons'
@@ -74,8 +77,15 @@ export function RoutinePanel({ id, onClose }: ListPanelProps) {
     setPartial(null)
     if (!sameSpec(fitted, stored)) updateRoutineWith(id, fitted)
   }
-  const remove = async () => {
-    if (await deleteRoutine(routine)) onClose()
+  const remove = () => {
+    const go = async () => {
+      const r = getData().routines[id]
+      if (r && (await deleteRoutine(r))) onClose()
+    }
+    // iPhone・iPad で欄が変換の途中: 先に欄から外し、変換が終わってからゴミ箱へ移して閉じる（ゴミ箱へ移すとパネルを描かなくなるので、
+    // その前に欄を外すと、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）
+    if (currentPopSource() === 'edge-flick' && deferUntilCompositionEnd(() => void go())) return
+    void go()
   }
 
   return (
@@ -129,12 +139,7 @@ export function RoutinePanel({ id, onClose }: ListPanelProps) {
           </p>
         ) : null}
         <div className="rt-panel-foot">
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => void remove()}
-            data-testid={routinePanelTestIds.remove}
-          >
+          <button type="button" className="btn btn-danger btn-sm" onClick={remove} data-testid={routinePanelTestIds.remove}>
             <TrashIcon />
             削除
           </button>

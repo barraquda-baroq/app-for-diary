@@ -20,6 +20,7 @@ import { DotCheck } from '../common/DotCheck'
 import { flashList, listFlashKey } from '../common/listFlash'
 import { ListRow } from '../common/ListRow'
 import { RowMenu } from '../common/RowMenu'
+import { afterRowComposition } from '../common/rowComposition'
 import { listTestIds } from '../common/testIds'
 import { useGrowField } from '../common/useGrowField'
 import { useInlineEdit } from '../common/useInlineEdit'
@@ -78,6 +79,7 @@ export const FavoriteRow = memo(function FavoriteRow({
     [reorderRef],
   )
 
+  // チェック（iPhone・iPad で本文の欄が変換の途中なら、変換が終わってから。済みにした行は畳んだ済みの所へ移る。common/rowComposition.ts）
   const toggle = () => {
     const hadFocus = rowEl.current?.contains(document.activeElement) ?? false
     if (!setFavoriteDone(row.id, !done)) return
@@ -110,7 +112,12 @@ export const FavoriteRow = memo(function FavoriteRow({
         />
       }
     >
-      <DotCheck done={done} name={row.name} onToggle={toggle} data-testid={listTestIds.rowCheck('favorite', row.id)} />
+      <DotCheck
+        done={done}
+        name={row.name}
+        onToggle={() => afterRowComposition(rowEl.current, toggle)}
+        data-testid={listTestIds.rowCheck('favorite', row.id)}
+      />
       <div className="fv-main">
         {edit.editing ? (
           <textarea

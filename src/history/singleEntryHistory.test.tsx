@@ -314,6 +314,8 @@ describe('iPhone・iPad の1つの履歴の形（SingleEntryHistory）', () => {
           },
         },
       })
+      setSwipeLogEnabled(true)
+      clearSwipeLog()
       s.h.push(loc('/week/2026-11-08', detail))
       s.h.flick(-1)
       s.h.go(-1)
@@ -322,6 +324,8 @@ describe('iPhone・iPad の1つの履歴の形（SingleEntryHistory）', () => {
       held[0]()
       await settle(s)
       expect(s.order).toEqual(['pop -1'])
+      // 記録は戻らなかったことを書く（閉じたように見せない）
+      expect(swipeLogText()).toMatch(/ flick-late \{"action":"close","skipped":true\}/)
       const t = setup('#/week/2026-11-08', { handlers: { holdBack: () => false } })
       t.h.push(loc('/week/2026-11-08', register))
       t.h.flick(-1)

@@ -4,7 +4,15 @@
 // 閉じる前に変換の終わりを待つ（deferUntilCompositionEnd）
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as compositionEnd from './compositionEnd'
-import { afterCompositionEnd, COMPOSITION_END_WAIT_MS, deferUntilCompositionEnd, isComposingIn } from './compositionEnd'
+import {
+  afterCompositionEnd,
+  afterLeavingComposition,
+  closePending,
+  COMPOSITION_END_WAIT_MS,
+  deferUntilCompositionEnd,
+  isComposingIn,
+  replaceAfterCompositionEnd,
+} from './compositionEnd'
 
 const { refocusedToConfirm } = compositionEnd as typeof compositionEnd & {
   refocusedToConfirm?: (el: Element | null | undefined) => boolean
@@ -184,5 +192,65 @@ describe('deferUntilCompositionEnd（小さな画面を閉じる前）', () => {
     expect(deferUntilCompositionEnd(next)).toBe(true)
     vi.advanceTimersByTime(COMPOSITION_END_WAIT_MS)
     expect(next).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('deferUntilCompositionEnd の待つ欄・closePending・replaceAfterCompositionEnd・afterLeavingComposition', () => {
+  it('フォーカスの無い、小さな画面（aria-modal）の外の欄の印（外れた後に compositionend が来ないまま残った物）では待たない（false）', () => {
+    start(a)
+    const run = vi.fn()
+    expect(deferUntilCompositionEnd(run)).toBe(false)
+    expect(closePending()).toBe(false)
+    // 小さな画面の中の欄は、フォーカスが無くても待つ（［×］の mousedown で外れた欄）
+    const sheet = document.createElement('div')
+    sheet.setAttribute('aria-modal', 'true')
+    sheet.append(b)
+    document.body.append(sheet)
+    start(b)
+    expect(deferUntilCompositionEnd(run)).toBe(true)
+    expect(closePending()).toBe(true)
+    end(b)
+    vi.advanceTimersByTime(0)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(closePending()).toBe(false)
+  })
+
+  it('replaceAfterCompositionEnd は閉じるのを待つ1つだけの所を使わない: 閉じるのを待っている間でも別に待ち、先に待った物から呼ぶ。WebKit が戻したフォーカスはまたすぐ外す', () => {
+    const sheet = document.createElement('div')
+    sheet.setAttribute('aria-modal', 'true')
+    sheet.append(a)
+    document.body.append(sheet)
+    a.focus()
+    start(a)
+    const order: string[] = []
+    expect(deferUntilCompositionEnd(() => order.push('close'))).toBe(true)
+    expect(replaceAfterCompositionEnd(() => order.push('replace'))).toBe(true)
+    a.focus()
+    expect(document.activeElement).not.toBe(a)
+    vi.advanceTimersByTime(0)
+    expect(order).toEqual(['close', 'replace'])
+    // 変換中の欄が無い時は false（呼んだ側がすぐ替える）
+    expect(replaceAfterCompositionEnd(() => order.push('now'))).toBe(false)
+  })
+
+  it('afterLeavingComposition は、その中（行）の欄が変換中の時だけ、先に外して待つ（true）。ほかの所の欄・変換中でない時は false', () => {
+    const row = document.createElement('div')
+    const inRow = document.createElement('input')
+    row.append(inRow)
+    document.body.append(row)
+    const run = vi.fn()
+    expect(afterLeavingComposition(row, run)).toBe(false)
+    a.focus()
+    start(a)
+    expect(afterLeavingComposition(row, run)).toBe(false)
+    expect(document.activeElement).toBe(a)
+    inRow.focus()
+    start(inRow)
+    expect(afterLeavingComposition(row, run)).toBe(true)
+    expect(document.activeElement).not.toBe(inRow)
+    expect(run).not.toHaveBeenCalled()
+    end(inRow)
+    vi.advanceTimersByTime(0)
+    expect(run).toHaveBeenCalledTimes(1)
   })
 })

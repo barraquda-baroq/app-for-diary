@@ -33,6 +33,7 @@ import { listFlashKey } from '../common/listFlash'
 import { useListPopup } from '../common/listPopups'
 import { ListRow } from '../common/ListRow'
 import { RowMenu } from '../common/RowMenu'
+import { afterRowComposition } from '../common/rowComposition'
 import { listTestIds } from '../common/testIds'
 import { useInlineEdit } from '../common/useInlineEdit'
 import { RequesterInput } from './RequesterInput'
@@ -156,12 +157,14 @@ export const TaskRow = memo(function TaskRow({ view, wide, today }: TaskRowProps
     </button>
   )
 
+  // チェック・L の依頼者の名前: iPhone・iPad でこの行の欄が変換の途中なら、変換が終わってから済みにする・依頼者の欄にする（済みにした行は
+  // 畳んだ済みの所へ移り、依頼者の欄にすると件名の欄が外れる。common/rowComposition.ts）
   const check = (
     <DotCheck
       done={view.done}
       name={name}
       className="task-check"
-      onToggle={() => toggleTaskDone(item)}
+      onToggle={() => afterRowComposition(row.current, () => toggleTaskDone(item))}
       data-testid={listTestIds.rowCheck('task', item.id)}
     />
   )
@@ -211,7 +214,7 @@ export const TaskRow = memo(function TaskRow({ view, wide, today }: TaskRowProps
                 className="task-requester ellipsis"
                 aria-label={`依頼者: ${requester}（押すと直す）`}
                 title={requester}
-                onClick={startRequester}
+                onClick={() => afterRowComposition(row.current, startRequester)}
                 data-testid={listTestIds.taskRequester(item.id)}
               >
                 {requester}

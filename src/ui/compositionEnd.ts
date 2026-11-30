@@ -5,8 +5,9 @@
 // 打っても字が入らなくなる（キーボードは出て、変換の候補も出るのに。アプリを閉じて開き直すまで）。打ちかけを捨てる所（端からのフリックで
 // 入力をやめる・■34 で畳む時に打ちかけを捨てる・変換の途中のすばやく足すを外を押して閉じる）と、変換の途中に欄から離れた・一覧から
 // 選んだ時に欄を閉じる・字を書き替える所（行の中の直し・Task List の［依頼者］の欄・時刻の欄・依頼者の候補）、小さな画面（登録・
-// 詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］など。deferUntilCompositionEnd）は、先に欄からフォーカスを外し、
-// 変換が終わってから欄を空にする・閉じる・書き替える（afterCompositionEnd）。
+// 詳細・［詳しく］）を閉じる所（端からのフリック・［×］・背景・［登録］・［詳しく］の［削除］など。deferUntilCompositionEnd）・別の小さな
+// 画面に替える所（複製のお知らせの［開く］。replaceAfterCompositionEnd）、行のチェックなどでその行の欄が消える所
+// （afterLeavingComposition）は、先に欄からフォーカスを外し、変換が終わってから欄を空にする・閉じる・書き替える（afterCompositionEnd）。
 // - 変換中かは、document の捕まえる段で compositionstart・compositionupdate から compositionend までを見る（isComposingIn。変換は
 //   1つずつなので、変換中の欄は1つ。フォーカスが動いても変換中のまま。compositionend は、どこへ来ても変換を終える: WebKit は
 //   フォーカスのある所へ送る。compositionend が来ない欄は、変換中のまま残る: 待つ長さの上限で終わったとみなす）
@@ -171,26 +172,77 @@ export function afterCompositionEnd(
 let deferred: Element | null = null
 
 /**
- * 小さな画面を閉じる前（iPhone・iPad の端からのフリックで1つ戻る・［×］・背景・［登録］など）: 変換中の欄があれば、先に欄から外し
- * （キーボードを閉じる）、変換が終わってから run を1回だけ呼ぶ（true。その間に WebKit が変換を決めるために戻したフォーカスは、また
- * すぐ外す。もう待っている時に来た物も true にして呼ばない: 閉じるのは待っている物が済ませる）。変換中の欄が無い・外した時に変換が
- * 終わった（Chromium）時は何もしない（false。呼んだ側がすぐ run する）
+ * 変換中の欄（ページにある物で、of に合う物）から外す（キーボードを閉じる）。外した後もまだ変換中（WebKit）ならその欄。変換中の欄が
+ * 無い・合わない・外した時に変換が終わった（Chromium）時は null
  */
-export function deferUntilCompositionEnd(run: () => void): boolean {
-  if (deferred) return true
+function leaveComposing(of: (el: HTMLElement) => boolean): HTMLElement | null {
   const el = composing
-  if (!(el instanceof HTMLElement) || !el.isConnected) return false
+  if (!(el instanceof HTMLElement) || !el.isConnected || !of(el)) return null
   if (document.activeElement === el) el.blur()
-  if (!isComposingIn(el)) return false
+  return isComposingIn(el) ? el : null
+}
+
+/**
+ * 小さな画面（src/ui/Modal。aria-modal）の中の欄か、今フォーカスのある欄（閉じる・替えると消える欄。外した後に compositionend が
+ * 来ないまま残った、ほかの所の欄の印では待たない）
+ */
+const inSheetOrFocused = (el: HTMLElement) => document.activeElement === el || el.closest('[aria-modal="true"]') !== null
+
+/** el の変換が終わってから run を1回だけ呼ぶ。その間に WebKit が変換を決めるために戻したフォーカスは、またすぐ外す */
+function afterBlurred(el: HTMLElement, run: () => void): void {
   const refocus = () => {
     if (refocusedToConfirm(el)) el.blur()
   }
   el.addEventListener('focus', refocus)
-  deferred = el
   afterCompositionEnd(el, () => {
     el.removeEventListener('focus', refocus)
+    run()
+  })
+}
+
+/**
+ * 小さな画面を閉じる前（iPhone・iPad の端からのフリックで1つ戻る・［×］・背景・［登録］・［詳しく］の［削除］など）: 小さな画面の中か
+ * フォーカスのある欄が変換中なら、先に欄から外し（キーボードを閉じる）、変換が終わってから run を1回だけ呼ぶ（true。その間に WebKit が
+ * 変換を決めるために戻したフォーカスは、またすぐ外す。もう待っている時に来た物も true にして呼ばない: 閉じるのは待っている物が
+ * 済ませる）。変換中の欄が無い・外した時に変換が終わった（Chromium）時は何もしない（false。呼んだ側がすぐ run する）
+ */
+export function deferUntilCompositionEnd(run: () => void): boolean {
+  if (deferred) return true
+  const el = leaveComposing(inSheetOrFocused)
+  if (!el) return false
+  deferred = el
+  afterBlurred(el, () => {
     deferred = null
     run()
   })
+  return true
+}
+
+/** deferUntilCompositionEnd で閉じるのを待っている間か（その間の［やめる］・［登録］などは何もしない） */
+export function closePending(): boolean {
+  return deferred !== null
+}
+
+/**
+ * 開いている小さな画面を別の小さな画面に替える前（複製のお知らせの［開く］。iPhone・iPad）: deferUntilCompositionEnd と同じく待つが、
+ * 閉じるのを待つ1つだけの所は使わない（待っている閉じる物があっても、替える物は別に待つ。先に押した方が先に済み、後の物は呼んだ側が
+ * 今いる所で見分ける）。待つ時 true
+ */
+export function replaceAfterCompositionEnd(run: () => void): boolean {
+  const el = leaveComposing(inSheetOrFocused)
+  if (!el) return false
+  afterBlurred(el, run)
+  return true
+}
+
+/**
+ * リストの行の操作（行のチェック・L の依頼者の名前）でその行の欄が消える・替わる前（iPhone・iPad）: within（行）の中の欄が変換中なら
+ * 先に欄から外し、変換が終わってから run を1回だけ呼ぶ（true）。その間に WebKit が戻したフォーカスは、欄の物（行の中の直し・
+ * ［依頼者］の欄。外れた後の待ちを持つ）が外す
+ */
+export function afterLeavingComposition(within: Element | null | undefined, run: () => void): boolean {
+  const el = leaveComposing((e) => !!within && within.contains(e))
+  if (!el) return false
+  afterCompositionEnd(el, run)
   return true
 }

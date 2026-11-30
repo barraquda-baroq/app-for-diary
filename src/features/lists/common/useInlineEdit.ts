@@ -15,14 +15,16 @@
 //   Esc と同じく保存せずにやめる。■36。Favorite の 0.6秒の自動保存で保存した分は、Esc と同じく残る）。やめた・終えた後に来た入力の字
 //   （外れた欄へブラウザが変換の途中の字を決めて書いた物）は入れない（保存も、自動保存も、閉じる時の保存もしない）。変換の途中に
 //   フリックでやめる時は、先に欄から外し、変換が終わってから欄を閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に
-//   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。変換の途中に外を押して欄から離れた時も、
-//   欄は変換が終わるまで残し、終わってから見えている字で保存して閉じる（待っている間に WebKit が変換を決めるために戻したフォーカスは、
-//   またすぐ外す。人が欄を押して戻った時は、閉じずに続けて直す）
+//   欄を外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。iPhone・iPad で変換の途中に外を押して欄から
+//   離れた時も、欄は変換が終わるまで残し、終わってから見えている字で保存して閉じる（待っている間に WebKit が変換を決めるために戻した
+//   フォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて直す。行のチェックなどでその行が消える時は、行がその後に
+//   消す: src/ui/compositionEnd.ts の afterLeavingComposition）
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { markDraftClean, markDraftDirty } from '../../../store/draftRegistry'
 import { afterCompositionEnd, isComposingIn, refocusedToConfirm } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { useMediaQuery } from '../../../ui/hooks'
 import { registerFieldCancel } from './fieldCancel'
 
@@ -191,8 +193,9 @@ export function useInlineEdit({ value, onSave, multiline = false, autosaveMs }: 
     },
     onBlur: () => {
       const el = field.current
-      // 変換の途中に欄から離れた（iPhone・iPad の WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから保存して閉じる
-      if (el && latest.current.editing && isComposingIn(el)) {
+      // iPhone・iPad で変換の途中に欄から離れた（WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから保存して閉じる
+      // （Android・PC は今までどおりすぐ。Chromium は離れた時に変換を決める）
+      if (el && latest.current.editing && isComposingIn(el) && currentPopSource() === 'edge-flick') {
         closing.current?.()
         closing.current = afterCompositionEnd(el, () => {
           closing.current = null

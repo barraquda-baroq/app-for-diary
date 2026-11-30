@@ -79,6 +79,8 @@ export function RequesterField({ id, value, onChange, autosave = false }: Reques
       if (isComposingIn(el)) {
         picking.current = afterCompositionEnd(el, () => {
           picking.current = null
+          // 変換はこれで終わった（WebKit が戻したフォーカスを外すと compositionend は来ない）: 自動の保存も変換の途中でなくする
+          if (autosave) auto.composition.onCompositionEnd()
           flushSync(() => pickNow(name))
         })
         return

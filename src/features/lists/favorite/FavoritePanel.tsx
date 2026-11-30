@@ -5,12 +5,15 @@
 // - 中身: 止まってから 0.6秒・欄から出た時に保存（前後の空白は落とし、中の改行はそのまま）。空にした時は保存せず、欄から出た時に
 //   保存してある中身に戻す。Enter は改行（複数行の欄）
 // - 足した日: 「11/10 に足しました」（年が今日と違う時は年も。行の右上と同じ（開発））
-// - ［削除］: 行の「…」の［削除］と同じ（確かめずにゴミ箱へ・［元に戻す］付きのお知らせ）で、パネルを閉じる
+// - ［削除］: 行の「…」の［削除］と同じ（確かめずにゴミ箱へ・［元に戻す］付きのお知らせ）で、パネルを閉じる（iPhone・iPad で欄が変換の
+//   途中なら、先に欄から外し、変換が終わってから）
 // 開いた時は中身の欄でなく上の所にフォーカスする（スマホでキーボードを開かない。Tab で中身の欄へ）。data-testid は favorite-panel
 import { useState } from 'react'
 import { toYmd } from '../../../domain/dates'
 import { addedLabel } from '../../../domain/favoriteList'
-import { useApp } from '../../../store/appStore'
+import { getData, useApp } from '../../../store/appStore'
+import { deferUntilCompositionEnd } from '../../../ui/compositionEnd'
+import { currentPopSource } from '../../../ui/device'
 import { DraftTextarea } from '../../../ui/DraftField'
 import { useToday } from '../../../ui/hooks'
 import { HeartIcon, TrashIcon } from '../../../ui/icons'
@@ -28,8 +31,15 @@ export function FavoritePanel({ id, onClose }: ListPanelProps) {
   const [textKey, setTextKey] = useState(0)
   if (!favorite) return null
 
-  const remove = async () => {
-    if (await deleteFavorite(favorite)) onClose()
+  const remove = () => {
+    const go = async () => {
+      const f = getData().favorites[id]
+      if (f && (await deleteFavorite(f))) onClose()
+    }
+    // iPhone・iPad で欄が変換の途中: 先に欄から外し、変換が終わってからゴミ箱へ移して閉じる（ゴミ箱へ移すとパネルを描かなくなるので、
+    // その前に欄を外すと、その後はどの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts）
+    if (currentPopSource() === 'edge-flick' && deferUntilCompositionEnd(() => void go())) return
+    void go()
   }
   const added = addedLabel(favorite.createdAt, today)
 
@@ -66,12 +76,7 @@ export function FavoritePanel({ id, onClose }: ListPanelProps) {
           <span className="mono">{added}</span> に足しました
         </p>
         <div className="fv-panel-foot">
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => void remove()}
-            data-testid={favoritePanelTestIds.remove}
-          >
+          <button type="button" className="btn btn-danger btn-sm" onClick={remove} data-testid={favoritePanelTestIds.remove}>
             <TrashIcon />
             削除
           </button>

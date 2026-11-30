@@ -38,6 +38,7 @@ import {
   listSection,
   listTestIds,
   openLists,
+  openRowMenu,
   openStackedList,
   pageScrollStill,
   storedDraft,
@@ -549,6 +550,209 @@ test.describe(
       await imeConfirm(page)
       await expect(input).toHaveValue('散歩')
     })
+
+    for (const [list, id, fieldId, removeId] of [
+      ['routine', LIST_IDS.stretch, 'routine-panel-title', 'routine-panel-delete'],
+      ['favorite', LIST_IDS.bakery, 'favorite-panel-text', 'favorite-panel-remove'],
+    ] as const)
+      test(`${list}: ［詳しく］の欄を変換の途中のまま［削除］を押す: 変換が終わってからゴミ箱へ移して閉じ、その後も Routine の入力欄に打った字が入る`, async ({
+        page,
+      }) => {
+        await installWebkitIme(page, { lateMs: 150 })
+        await openLists(page, WEEK)
+        await openStackedList(page, list)
+        const menu = await openRowMenu(page, list, id)
+        await menu.getByRole('menuitem', { name: '詳しく' }).click()
+        await historySettled(page)
+        const el = page.getByTestId(fieldId)
+        await el.tap()
+        await expect(el).toBeFocused()
+        expect(await imeType(page, 'かいぎ')).toBe(true)
+        await page.getByTestId(removeId).tap()
+        await expect(page.locator('.modal')).toHaveCount(0)
+        await historySettled(page)
+        await expect
+          .poll(() =>
+            page.evaluate(
+              ({ l, rid }) =>
+                Boolean(l === 'routine' ? window.__ds.getData().routines[rid] : window.__ds.getData().favorites[rid]),
+              { l: list, rid: id },
+            ),
+          )
+          .toBe(false)
+        expect(await imeStuck(page)).toBe(false)
+        await showList(page, 'routine', 'switch')
+        const input = listInput(page, 'routine')
+        await input.click()
+        expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+        await imeConfirm(page)
+        await expect(input).toHaveValue('散歩')
+      })
+
+    test('詳細の画面の件名を変換の途中のまま、複製のお知らせの［開く］を押す: 変換が終わってから複製の詳細に替え、その件名にも打った字が入る', async ({
+      page,
+    }) => {
+      await installWebkitIme(page, { lateMs: 150 })
+      await openLists(page, WEEK, { extra: { items: { d1: dupItem() } } })
+      await page.getByTestId('week-card-d1').locator('.wk-open').click()
+      await page.getByTestId('item-duplicate').click()
+      await page.getByTestId('dup-start').click()
+      await page.getByTestId('item-date-picker').locator('[data-date="2026-11-17"]').click()
+      await page.getByTestId('dup-submit').click()
+      await expect(page.getByTestId('dup-dialog')).toHaveCount(0)
+      const toast = page.locator('.toast', { hasText: '複製しました' })
+      await expect(toast).toBeVisible()
+      const title = page.getByTestId('item-title')
+      await title.tap()
+      await expect(title).toBeFocused()
+      expect(await imeType(page, 'かいぎ')).toBe(true)
+      await toast.getByRole('button', { name: '開く' }).tap()
+      await expect(page.getByTestId('item-start')).toHaveText('11月17日（火）')
+      await historySettled(page)
+      expect(await imeStuck(page)).toBe(false)
+      await expect.poll(() => page.evaluate(() => window.__ds.getData().items.d1?.title)).toBe('研修かいぎ')
+      const next = page.getByTestId('item-title')
+      await next.tap()
+      expect(await imeType(page, 'さんぽ'), '複製の件名に字が入る').toBe(true)
+      await imeConfirm(page)
+      await expect(next).toHaveValue('研修さんぽ')
+    })
+
+    for (const which of ['start', 'end'] as const)
+      test(`登録の画面の${which === 'start' ? '開始' : '終了'}の時刻を変換の途中のまま（日本語のキーボードの数字）［登録］を押す: 打った時刻で1件だけ足し、その後も打った字が入る`, async ({
+        page,
+      }) => {
+        await installWebkitIme(page)
+        await openLists(page, WEEK)
+        await page.getByTestId('cal-add').click()
+        const title = page.getByTestId('item-title')
+        await expect(title).toBeFocused()
+        expect(await imeType(page, '会議')).toBe(true)
+        await imeConfirm(page)
+        const start = page.getByTestId('item-start-time')
+        if (which === 'end') {
+          await start.fill('9:00')
+          await page.locator('.modal h2').click()
+          await expect(start).toHaveValue('9:00')
+        }
+        const field = page.getByTestId(which === 'start' ? 'item-start-time' : 'item-end-time')
+        await field.tap()
+        await expect(field).toBeFocused()
+        expect(await imeType(page, which === 'start' ? '930' : '1030')).toBe(true)
+        await page.getByTestId('item-register').tap()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        await historySettled(page)
+        const added = await page.evaluate(() =>
+          Object.values(window.__ds.getData().items)
+            .filter((i) => i.title === '会議')
+            .map((i) => [i.startTime, i.endTime]),
+        )
+        expect(added).toEqual([which === 'start' ? ['09:30', null] : ['09:00', '10:30']])
+        expect(await imeStuck(page)).toBe(false)
+        await showList(page, 'routine', 'switch')
+        const input = listInput(page, 'routine')
+        await input.click()
+        expect(await imeType(page, '散歩'), 'Routine の入力欄に字が入る').toBe(true)
+        await imeConfirm(page)
+        await expect(input).toHaveValue('散歩')
+      })
+
+    test('Task List の行の件名をその場で直していて、変換の途中のままその行のチェックを押す: 変換が終わってから見えている字で保存して済みにし、その後も打った字が入る', async ({
+      page,
+    }) => {
+      await installWebkitIme(page, { lateMs: 80 })
+      await openLists(page, WEEK)
+      await openStackedList(page, 'task')
+      await page.getByTestId(listTestIds.rowTitle('task', LIST_IDS.quoteReply)).click()
+      const edit = page.getByTestId(listTestIds.rowEdit('task', LIST_IDS.quoteReply))
+      await expect(edit).toBeFocused()
+      expect(await imeType(page, 'へんしん')).toBe(true)
+      await page.getByTestId(listTestIds.rowCheck('task', LIST_IDS.quoteReply)).tap()
+      await expect
+        .poll(() =>
+          page.evaluate((id) => {
+            const it = window.__ds.getData().items[id]
+            return [it?.title, it?.done]
+          }, LIST_IDS.quoteReply),
+        )
+        .toEqual(['見積もりの返事へんしん', true])
+      await expect(edit).toHaveCount(0)
+      expect(await imeStuck(page)).toBe(false)
+      const input = listInput(page, 'task')
+      await input.click()
+      expect(await imeType(page, '散歩'), 'Task の入力欄に字が入る').toBe(true)
+      await imeConfirm(page)
+      await expect(input).toHaveValue('散歩')
+    })
+  },
+)
+
+/** 複製のお知らせの［開く］を試す予定（11/10 の 研修） */
+function dupItem(): Item {
+  const at = Date.parse('2026-10-01T09:00:00+09:00')
+  return {
+    v: 1,
+    kind: 'work',
+    origin: 'calendar',
+    start: '2026-11-10',
+    due: null,
+    startTime: null,
+    endTime: null,
+    listed: false,
+    done: false,
+    doneAt: null,
+    doneOn: null,
+    locked: false,
+    label: null,
+    requester: '',
+    memo: '',
+    order: at,
+    by: 'user',
+    ai: null,
+    via: null,
+    createdAt: at,
+    updatedAt: at,
+    id: 'd1',
+    title: '研修',
+  }
+}
+
+// ---------- Android・PC: Chromium の本物の変換（CDP の Input.imeSetComposition）。変換の途中に時刻を一覧から選んだ後も今までどおり ----------
+test.describe(
+  'Android・PC: 変換の途中に時刻を一覧から選んだ後（Chromium は字を書き替えた欄に compositionend を送らない）に打ち直して［登録］を押すと、欄の字のとおりに足す',
+  { tag: ['@s', '@pc'] },
+  () => {
+    for (const [after, typed, saved] of [
+      ['空にして', '', null],
+      ['1330 と打ち直して', '1330', '13:30'],
+    ] as const)
+      test(`開始を変換の途中に 12:00 から選び、${after}［登録］`, async ({ page }) => {
+        await openLists(page, WEEK)
+        await page.getByTestId('cal-add').click()
+        const title = page.getByTestId('item-title')
+        await expect(title).toBeFocused()
+        await page.keyboard.type('じこく')
+        const start = page.getByTestId('item-start-time')
+        await start.click()
+        const cdp = await page.context().newCDPSession(page)
+        await cdp.send('Input.imeSetComposition', { text: '11', selectionStart: 2, selectionEnd: 2 })
+        await cdp.detach()
+        await page.getByTestId('item-time-list-start').getByRole('option', { name: '12:00' }).click()
+        await expect(start).toHaveValue('12:00')
+        await expect(start).toBeFocused()
+        await page.keyboard.press('End')
+        for (let i = 0; i < 6; i++) await page.keyboard.press('Backspace')
+        await expect(start).toHaveValue('')
+        if (typed) await page.keyboard.type(typed)
+        await page.getByTestId('item-register').click()
+        await expect(page.getByTestId('item-sheet')).toHaveCount(0)
+        const added = await page.evaluate(() =>
+          Object.values(window.__ds.getData().items)
+            .filter((i) => i.title === 'じこく')
+            .map((i) => i.startTime),
+        )
+        expect(added).toEqual([saved])
+      })
   },
 )
 

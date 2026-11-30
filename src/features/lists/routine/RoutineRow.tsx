@@ -20,6 +20,7 @@ import { DotCheck } from '../common/DotCheck'
 import { flashList, listFlashKey } from '../common/listFlash'
 import { ListRow } from '../common/ListRow'
 import { RowMenu } from '../common/RowMenu'
+import { afterRowComposition } from '../common/rowComposition'
 import { listTestIds } from '../common/testIds'
 import { useInlineEdit } from '../common/useInlineEdit'
 import { deleteRoutine, renameRoutine, toggleRoutineCheck } from './routineActions'
@@ -52,6 +53,7 @@ export const RoutineRow = memo(function RoutineRow({ row, index, doneCollapsed, 
     [reorderRef],
   )
 
+  // チェック（iPhone・iPad で件名の欄が変換の途中なら、変換が終わってから。済みにした行は畳んだ済みの所へ移る。common/rowComposition.ts）
   const toggle = () => {
     const hadFocus = rowEl.current?.contains(document.activeElement) ?? false
     toggleRoutineCheck(row)
@@ -85,7 +87,7 @@ export const RoutineRow = memo(function RoutineRow({ row, index, doneCollapsed, 
       <DotCheck
         done={row.done}
         name={name}
-        onToggle={toggle}
+        onToggle={() => afterRowComposition(rowEl.current, toggle)}
         aria-describedby={row.done ? returnId : undefined}
         data-testid={listTestIds.rowCheck('routine', row.id)}
       />

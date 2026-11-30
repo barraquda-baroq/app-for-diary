@@ -7,10 +7,11 @@
 // 打った字は、欄を離れた時・Enter で決める。Ctrl+Enter・⌘+Enter（登録）の時も先に決めてから包む所へ渡す（登録の前に打った時刻を入れる）。
 // Tab で離れる時は、フォーカスが移る前に決める（開始を打って Tab を押すと、押せるようになった終了へ移る。12.2 の Tab の順）。
 // 欄を離れずに閉じた時（Esc・「戻る」）と、画面を閉じる・裏に回る時も、読める字なら決める（詳細の画面で打ちかけの時刻を失わない）。
-// 日本語のキーボードで打った数字が変換の途中（下線の付いたまま）に欄を離れた・一覧から選んだ時は、変換が終わってから決める（9:30 の形に
-// 書き替える・選んだ時刻にする。iPhone・iPad の WebKit は離れた後に変換を決める。その前に欄の字を書き替えると、その後はどの欄に打っても
-// 字が入らなくなる。src/ui/compositionEnd.ts。一覧から選んだ時は欄から外す。待っている間に WebKit が変換を決めるために戻したフォーカスは、
-// またすぐ外す。人が欄を押して戻った時は、決めずに続けて打てる）
+// iPhone・iPad で、日本語のキーボードで打った数字が変換の途中（下線の付いたまま）に欄を離れた・一覧から選んだ時は、欄の字は変換が
+// 終わってから書き替える（9:30 の形・選んだ時刻。iPhone・iPad の WebKit は離れた後に変換を決める。その前に欄の字を書き替えると、その後は
+// どの欄に打っても字が入らなくなる。src/ui/compositionEnd.ts。一覧から選んだ時は欄から外す。待っている間に WebKit が変換を決めるために
+// 戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、続けて打てる）。離れた時の読める時刻は、離れた時にすぐ包む所へ渡す（離れた
+// 押し方が［登録］なら、その［登録］で足す）。Android・PC は今までどおり離れた時に決める
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { displayHm } from '../../../domain/dates'
@@ -78,8 +79,12 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
   const ref = useRef<HTMLInputElement>(null)
   const listId = useId()
   const options = OPTIONS[which]
-  // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す
-  useEffect(() => setText(shown(value)), [value])
+  // 欄の外で値が変わった（開始を空にして終了も消えた・翌日にした・一覧で選んだ）時は、その値を出す。iPhone・iPad でこの欄がまだ変換の
+  // 途中（離れた時に決めた値が来た）の間は書き替えない（変換が終わってから commitText が書き替える）
+  useEffect(() => {
+    if (ref.current && isComposingIn(ref.current) && currentPopSource() === 'edge-flick') return
+    setText(shown(value))
+  }, [value])
 
   // 打ちかけの字（まだ欄を離れていない・Enter を押していない）は、欄を離れずに閉じた時（Esc・「戻る」で部品が消える）と、画面を
   // 閉じる・裏に回る時（src/store/lifecycle.ts の flushAllDrafts）にも決める（詳細の画面は直したそばから保存する。ITEMS-208）。
@@ -252,9 +257,19 @@ function TimeInput({ which, value, startTime, disabled, labelledBy, onCommit, on
         onBlur={() => {
           setOpen(false)
           setActive(-1)
+          const el = ref.current
           if (committedOnTab.current) committedOnTab.current = false
-          else if (ref.current && isComposingIn(ref.current)) afterComposing(ref.current, commitText)
-          else if (!closing.current) commitText()
+          else if (el && isComposingIn(el) && currentPopSource() === 'edge-flick') {
+            // iPhone・iPad で変換の途中に離れた: 読める時刻はすぐ包む所へ渡し（離れた押し方が［登録］なら、その［登録］で足す）、欄の字
+            // （9:30 の形）は変換が終わってから書き替える
+            const p = pending.current
+            const parsed = parseTime(p.text, which)
+            if (parsed !== undefined && parsed !== p.value) {
+              onUnreadable(false)
+              p.onCommit(parsed)
+            }
+            afterComposing(el, commitText)
+          } else if (!closing.current) commitText()
         }}
         onKeyDown={onKeyDown}
         data-testid={TEST_ID[which]}

@@ -601,16 +601,17 @@ export class SingleEntryHistory implements DsHistory {
         const key = location.key
         // 登録の画面: 書きかけでも確かめずに捨てて閉じる（■27）。ルーターに渡す前に、閉じてよいと知らせる。待った後は、その間に
         // ほかの所で閉じた・移った時（今いる所が替わった）は何もしない
-        const go = () => {
-          if (this.disposed || this.location.key !== key) return
+        const go = (): boolean => {
+          if (this.disposed || this.location.key !== key) return false
           if (screen === 'register') this.handlers.flickDiscard?.()
           this.backOne()
+          return true
         }
         // 変換の途中の欄がある（iPhone・iPad の WebKit は外した後に変換を決める）: 先に欄から外し、変換が終わってから戻る（記録の
-        // 名前は -wait、戻った時に flick-late）
+        // 名前は -wait、戻った時に flick-late。待っている間にほかの所で閉じた・移った時は flick-late に skipped）
         const held = this.handlers.holdBack?.(() => {
-          go()
-          swipeLog('flick-late', { action: done })
+          if (go()) swipeLog('flick-late', { action: done })
+          else swipeLog('flick-late', { action: done, skipped: true })
         })
         if (held) return `${done}-wait`
         go()

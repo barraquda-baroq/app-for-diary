@@ -12,7 +12,8 @@ import { mkFavorite, mkItem, mkRoutine, mkTask, T0 } from '../../domain/testData
 import type { Item } from '../../domain/types'
 import { createAppHistory, setHistoryHandler } from '../../history/appHistory'
 import type { SingleEntryHistory } from '../../history/singleEntryHistory'
-import { getData } from '../../store/appStore'
+import { actions } from '../../store/actions'
+import { getData, useApp } from '../../store/appStore'
 import { FakeWindow } from '../../test/fakeHistoryWindow'
 import { renderAt, setupCalendarTests } from '../../test/renderCalendar'
 import { imitateWebkitIme, type WebkitIme, type WebkitImeOptions } from '../../test/webkitIme'
@@ -46,7 +47,7 @@ const DATA = {
 }
 
 /** src/App.tsx と同じ handlers を置いて path を描く（iPhone・iPad: 端からのフリック） */
-async function openTop(path = '/week/2026-11-08') {
+async function openTop(path = '/week/2026-11-08', width: 'S' | 'L' = 'S') {
   vi.spyOn(device, 'currentPopSource').mockReturnValue('edge-flick')
   const win = new FakeWindow(`#${path}`, { swipes: true })
   const history = createAppHistory({ window: win, source: 'edge-flick', armOnLeaveFail: false, screenOf }) as SingleEntryHistory
@@ -56,7 +57,7 @@ async function openTop(path = '/week/2026-11-08') {
     setHistoryHandler('consumePop', consumeBackPress),
     setHistoryHandler('holdBack', deferUntilCompositionEnd),
   ]
-  const r = await renderAt(path, { width: 'S', history, data: DATA as never })
+  const r = await renderAt(path, { width, history, data: DATA as never })
   disposers.push(() => {
     for (const off of offs) off()
     r.router.dispose()
@@ -471,5 +472,336 @@ describe('Android・PC（OS の［戻る］。Chromium は外した時にすぐ�
     await tap(option)
     expect(time.value).toBe('0:00')
     expect(document.activeElement).toBe(time)
+  })
+})
+
+/**
+ * iPhone の指で押す物（src/ui/fingerTap.ts の useFingerTap。お知らせの［開く］など）: 離した時に touchend を止めて自分で click を送るので、
+ * mousedown が来ない（フォーカスのある欄から外れない）
+ */
+async function fingerTap(target: HTMLElement) {
+  const point = { clientX: 120, clientY: 120, identifier: 7 }
+  const fire = (type: string, down: boolean) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'touches', { value: down ? [point] : [] })
+    Object.defineProperty(ev, 'changedTouches', { value: [point] })
+    target.dispatchEvent(ev)
+    return ev
+  }
+  await act(async () => {
+    fire('touchstart', true)
+  })
+  await act(async () => {
+    const end = fire('touchend', false)
+    if (!end.defaultPrevented) {
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      fireEvent.click(target)
+    }
+  })
+}
+
+describe('WebKit の変換のまね: 変換の途中に、小さな画面の中の欄を消す・替える押し方（iPhone・iPad）', () => {
+  it.each([
+    ['Routine List', 'routine', 'r1', routinePanelTestIds.title, routinePanelTestIds.remove, () => getData().routines.r1],
+    ['Favorite List', 'favorite', 'f1', favoritePanelTestIds.text, favoritePanelTestIds.remove, () => getData().favorites.f1],
+  ] as const)(
+    '%sの［詳しく］の欄を変換の途中のまま［削除］を押す: 変換が終わってからゴミ箱へ移して閉じ、打てなくならない',
+    async (_, kind, id, fieldId, removeId, record) => {
+      // ゴミ箱へ移す（端末の記録に当てる所は jsdom では動かさない）: 押した時にその場で記録を外す（パネルは描かなくなる）
+      const table = kind === 'routine' ? 'routines' : 'favorites'
+      vi.spyOn(actions, kind === 'routine' ? 'trashRoutine' : 'trashFavorite').mockImplementation(async (rid: string) => {
+        useApp.setState((st) => {
+          const rows = { ...st.data[table] }
+          delete rows[rid]
+          return { data: { ...st.data, [table]: rows } }
+        })
+        return 'e1'
+      })
+      const ime = webkit({ lateMs: 150 })
+      const { router } = await openTop()
+      await openSheet(router, { kind, id })
+      const el = screen.getByTestId(fieldId) as HTMLInputElement
+      expect(compose(ime, el, 'かいぎ')).toBe(true)
+      await tap(screen.getByTestId(removeId), 0)
+      // ゴミ箱へ移すのは変換が終わってから（それまでパネルと欄を残す）
+      await wait(60)
+      expect(el.isConnected).toBe(true)
+      await wait(400)
+      await frame()
+      expect(sheetOpen()).toBe(false)
+      expect(record()).toBeUndefined()
+      expect(ime.stuck()).toBe(false)
+      await routineStillTakesText(ime)
+    },
+  )
+
+  it('詳細の画面の件名を変換の途中のまま、複製のお知らせの［開く］を押す: 変換が終わってから複製の詳細に替え、打てなくならない', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { router } = await openTop()
+    await openSheet(router, { kind: 'detail', id: 'a' })
+    fireEvent.click(screen.getByTestId(testIds.itemDuplicate))
+    await frame()
+    fireEvent.click(screen.getByTestId(testIds.dupStart))
+    fireEvent.click(screen.getByTestId('item-date-picker').querySelector('[data-date="2026-11-17"]') as HTMLElement)
+    fireEvent.click(screen.getByTestId(testIds.dupSubmit))
+    await frame()
+    const action = screen.getByRole('button', { name: '開く' })
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(compose(ime, title, 'かいぎ')).toBe(true)
+    await fingerTap(action)
+    // 替えるのは変換が終わってから（それまで元の詳細と欄を残す）。欄からは先に外す（キーボードを閉じる）
+    expect(title.isConnected).toBe(true)
+    expect(document.activeElement).not.toBe(title)
+    await wait(400)
+    await frame()
+    expect(getData().items.a.title).toBe('資料づくりかいぎ')
+    const copy = Object.values(getData().items).find((i) => i.id !== 'a' && i.start === '2026-11-17')
+    expect(copy).toBeDefined()
+    expect(router.state.location.state).toMatchObject({ sheet: { kind: 'detail', id: copy?.id } })
+    expect(ime.stuck()).toBe(false)
+    const next = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(next).not.toBe(title)
+    expect(typeAndConfirm(ime, next, '会議')).toBe('資料づくり会議')
+  })
+})
+
+describe('WebKit の変換のまね: 登録の画面の時刻を変換の途中のまま［登録］を押す（iPhone・iPad）', () => {
+  it('開始の時刻（９３０）: 打った時刻で足し（9:30）、1件だけ・打てなくならない', async () => {
+    const ime = webkit()
+    await openTop()
+    fireEvent.click(screen.getByTestId(testIds.calAdd))
+    await frame()
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(typeAndConfirm(ime, title, '会議')).toBe('会議')
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    act(() => start.focus())
+    expect(compose(ime, start, '９３０')).toBe(true)
+    await tap(screen.getByTestId(testIds.itemRegister), 0)
+    await settle()
+    expect(sheetOpen()).toBe(false)
+    const added = Object.values(getData().items).filter((i) => i.title === '会議')
+    expect(added).toHaveLength(1)
+    expect(added[0].startTime).toBe('09:30')
+    expect(ime.stuck()).toBe(false)
+    await routineStillTakesText(ime)
+  })
+
+  it('終了の時刻（開始 9:00・終了の１０３０）: 打った終了で足し（10:30）、打てなくならない', async () => {
+    const ime = webkit()
+    await openTop()
+    fireEvent.click(screen.getByTestId(testIds.calAdd))
+    await frame()
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(typeAndConfirm(ime, title, '会議')).toBe('会議')
+    const start = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+    act(() => start.focus())
+    expect(typeAndConfirm(ime, start, '９００')).toBe('９００')
+    await tap(document.querySelector('.modal h2') as HTMLElement)
+    await settle()
+    expect(start.value).toBe('9:00')
+    const end = screen.getByTestId(testIds.itemEndTime) as HTMLInputElement
+    act(() => end.focus())
+    expect(compose(ime, end, '１０３０')).toBe(true)
+    await tap(screen.getByTestId(testIds.itemRegister), 0)
+    await settle()
+    const added = Object.values(getData().items).filter((i) => i.title === '会議')
+    expect(added).toHaveLength(1)
+    expect([added[0].startTime, added[0].endTime]).toEqual(['09:00', '10:30'])
+    expect(ime.stuck()).toBe(false)
+    await routineStillTakesText(ime)
+  })
+})
+
+describe('WebKit の変換のまね: 行の中の直しを変換の途中のまま、その行を消す押し方（iPhone・iPad）', () => {
+  it.each([
+    [
+      'Task List',
+      'task',
+      't1',
+      'へんしん',
+      () => [getData().items.t1.title, getData().items.t1.done],
+      ['見積もりの返事へんしん', true],
+    ],
+    ['Routine List', 'routine', 'r1', 'さんぽ', () => [getData().routines.r1.title, true], ['朝の体操さんぽ', true]],
+    [
+      'Favorite List',
+      'favorite',
+      'f1',
+      'よむ',
+      () => [getData().favorites.f1.text, getData().favorites.f1.done === true],
+      ['積んでいる本を読むよむ', true],
+    ],
+  ] as const)(
+    '%s: その行のチェックを押す（済みの所は畳んである）: 変換が終わってから見えている字で保存して済みにし、打てなくならない',
+    async (_, list, id, typed, saved, expected) => {
+      const ime = webkit({ lateMs: 80 })
+      await openTop()
+      await openList(list)
+      fireEvent.click(screen.getByTestId(listTestIds.rowTitle(list, id)))
+      const edit = screen.getByTestId(listTestIds.rowEdit(list, id)) as HTMLInputElement
+      expect(compose(ime, edit, typed)).toBe(true)
+      await tap(screen.getByTestId(listTestIds.rowCheck(list, id)), 0)
+      // 行を消す（済みにする）のは変換が終わってから
+      expect(edit.isConnected).toBe(true)
+      await wait(300)
+      await frame()
+      expect(saved()).toEqual(expected)
+      expect(ime.stuck()).toBe(false)
+      await routineStillTakesText(ime)
+    },
+  )
+
+  it('L（右の列の Task List）: 件名を変換の途中のまま、その行の依頼者の名前を押す: 変換が終わってから依頼者の欄にし、件名は保存して、打てなくならない', async () => {
+    const ime = webkit({ lateMs: 80 })
+    await openTop('/week/2026-11-08', 'L')
+    fireEvent.click(screen.getByTestId(listTestIds.rowTitle('task', 't1')))
+    const edit = screen.getByTestId(listTestIds.rowEdit('task', 't1')) as HTMLInputElement
+    expect(compose(ime, edit, 'へんしん')).toBe(true)
+    await tap(screen.getByTestId(listTestIds.taskRequester('t1')), 0)
+    expect(edit.isConnected).toBe(true)
+    await wait(300)
+    await frame()
+    expect(getData().items.t1.title).toBe('見積もりの返事へんしん')
+    expect(screen.queryByTestId(taskTestIds.requesterEdit('t1'))).not.toBeNull()
+    expect(ime.stuck()).toBe(false)
+    const input = field('routine')
+    expect(typeAndConfirm(ime, input, '散歩')).toBe('散歩')
+  })
+})
+
+describe('Android・PC: 変換の途中に一覧から選んだ後（Chromium は字を書き替えた欄に compositionend を送らない）も、今までどおり', () => {
+  async function openAndroid() {
+    vi.spyOn(device, 'currentPopSource').mockReturnValue('os-back')
+    const win = new FakeWindow('#/week/2026-11-08')
+    const history = createAppHistory({ window: win, source: 'os-back', armOnLeaveFail: false, screenOf })
+    const r = await renderAt('/week/2026-11-08', { width: 'S', history, data: DATA as never })
+    disposers.push(() => {
+      r.router.dispose()
+      history.dispose()
+    })
+    return r
+  }
+
+  it.each([
+    ['空にして', '', null],
+    ['1330 と打ち直して', '1330', '13:30'],
+  ] as const)(
+    '登録の画面の開始を変換の途中に一覧の 12:00 から選び、%s［登録］を押す: 欄の字のとおりに足す',
+    async (_, retyped, expected) => {
+      await openAndroid()
+      fireEvent.click(screen.getByTestId(testIds.calAdd))
+      await frame()
+      const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+      fireEvent.change(title, { target: { value: 'じこく' } })
+      const time = screen.getByTestId(testIds.itemStartTime) as HTMLInputElement
+      act(() => time.focus())
+      fireEvent.click(time)
+      fireEvent.compositionStart(time)
+      fireEvent.change(time, { target: { value: '11' } })
+      const option = screen.getAllByRole('option').find((o) => o.textContent === '12:00') as HTMLElement
+      await tap(option)
+      expect(time.value).toBe('12:00')
+      expect(document.activeElement).toBe(time)
+      fireEvent.change(time, { target: { value: retyped } })
+      await tap(screen.getByTestId(testIds.itemRegister), 0)
+      await frame()
+      const added = Object.values(getData().items).filter((i) => i.title === 'じこく')
+      expect(added).toHaveLength(1)
+      expect(added[0].startTime).toBe(expected)
+    },
+  )
+
+  it('行の中の直し: 変換の途中に字を書き替えた（200字で切った）後に外を押すと、今までどおりその場で保存して閉じる', async () => {
+    await openAndroid()
+    await openList('task')
+    fireEvent.click(screen.getByTestId(listTestIds.rowTitle('task', 't1')))
+    const edit = screen.getByTestId(listTestIds.rowEdit('task', 't1')) as HTMLInputElement
+    fireEvent.compositionStart(edit)
+    fireEvent.change(edit, { target: { value: '見積もりの返事へんしん' } })
+    await tap(document.body, 0)
+    expect(screen.queryByTestId(listTestIds.rowEdit('task', 't1'))).toBeNull()
+    expect(getData().items.t1.title).toBe('見積もりの返事へんしん')
+  })
+})
+
+describe('WebKit の変換のまね: 閉じる・替えるのを変換の終わりまで待っている間（iPhone・iPad）', () => {
+  it.each([
+    ['［やめる］', testIds.itemCancel],
+    ['［登録］', testIds.itemRegister],
+  ])(
+    '登録の画面を変換の途中に端から払い、待っている間に%sを押す: 確かめを出さず・足さずに、書きかけを捨てて閉じる（■27）',
+    async (_, button) => {
+      const ime = webkit({ lateMs: 150 })
+      const { history } = await openTop()
+      fireEvent.click(screen.getByTestId(testIds.calAdd))
+      await frame()
+      const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+      expect(compose(ime, title, 'かいぎ')).toBe(true)
+      act(() => history.flick(-1))
+      await wait(20)
+      expect(sheetOpen()).toBe(true)
+      await tap(screen.getByTestId(button), 0)
+      await wait(400)
+      await frame()
+      expect(sheetOpen()).toBe(false)
+      expect(screen.queryByRole('dialog', { name: '書きかけを捨てますか？' })).toBeNull()
+      expect(titles()).not.toContain('かいぎ')
+      expect(ime.stuck()).toBe(false)
+    },
+  )
+
+  it('詳細の画面の［×］を変換の途中に押し、待っている間にほかの所で別の小さな画面に替わった時は、替わった画面を閉じない', async () => {
+    const ime = webkit({ lateMs: 150 })
+    const { router } = await openTop()
+    await openSheet(router, { kind: 'detail', id: 'a' })
+    const title = screen.getByTestId(testIds.itemTitle) as HTMLTextAreaElement
+    expect(compose(ime, title, 'かいぎ')).toBe(true)
+    await tap(screen.getByTestId('modal-close'), 0)
+    expect(sheetOpen()).toBe(true)
+    await act(async () => router.navigate('/week/2026-11-08', { replace: true, state: { sheet: { kind: 'detail', id: 't1' } } }))
+    await wait(400)
+    await frame()
+    expect(router.state.location.state).toMatchObject({ sheet: { kind: 'detail', id: 't1' } })
+    expect(sheetOpen()).toBe(true)
+  })
+
+  it('ほかの所の欄（Routine の入力欄）に、外れた後に変換の終わりが来ないまま残った印では、詳細の画面の［×］を待たない', async () => {
+    const { router } = await openTop()
+    await openList('routine')
+    const input = field('routine')
+    act(() => input.focus())
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: 'さんぽ' } })
+    act(() => input.blur())
+    await openSheet(router, { kind: 'detail', id: 'a' })
+    const spy = vi.spyOn(router, 'navigate')
+    fireEvent.click(screen.getByTestId('modal-close'))
+    expect(spy).toHaveBeenCalledWith(-1)
+  })
+})
+
+describe('WebKit の変換のまね: 詳細の画面の依頼者を変換の途中に候補から選んだ後（iPhone・iPad）', () => {
+  it('欄に戻って変換を使わずに直した字も、止まってから 0.6秒で自動で保存する', async () => {
+    const ime = webkit()
+    const { router } = await openTop()
+    await openSheet(router, { kind: 'detail', id: 'a' })
+    const box = screen.getByTestId(testIds.itemRequester) as HTMLInputElement
+    fireEvent.change(box, { target: { value: '' } })
+    await wait(700)
+    act(() => box.focus())
+    expect(compose(ime, box, 'さ')).toBe(true)
+    const option = screen.getAllByRole('option')[0] as HTMLElement
+    expect(option.textContent).toBe('さとう')
+    await tap(option)
+    await settle()
+    expect(getData().items.a.requester).toBe('さとう')
+    expect(ime.stuck()).toBe(false)
+    await act(async () => {
+      box.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      box.focus()
+    })
+    fireEvent.change(box, { target: { value: 'さと' } })
+    await wait(900)
+    expect(getData().items.a.requester).toBe('さと')
   })
 })

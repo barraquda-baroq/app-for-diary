@@ -27,6 +27,7 @@ import { actions } from '../../store/actions'
 import { getData, useApp } from '../../store/appStore'
 import { attempt, notifyError, useCalendarUi } from '../../store/uiStore'
 import { itemChange, recordStep } from '../../store/undoStore'
+import { closePending } from '../../ui/compositionEnd'
 import { choiceDialog } from '../../ui/dialogs'
 import { isSubmitShortcut, submitShortcutLabel } from '../../ui/keys'
 import { flashKey } from '../calendar/common/parts/useFlashTarget'
@@ -110,8 +111,9 @@ export function RegisterSheet({ init, onClose, from }: RegisterSheetProps) {
 
   /** ［登録］・Ctrl/⌘+Enter。件名が空の間は何もしない */
   const submit = () => {
-    // もう閉じている（iPhone・iPad で変換の途中に押した時は、変換が終わるまで閉じるのを待つ。その間にもう一度押しても足さない）
-    if (leaving.current) return
+    // もう閉じている（iPhone・iPad で変換の途中に押した時は、変換が終わるまで閉じるのを待つ。その間にもう一度押しても足さない）・
+    // 端からのフリックで閉じるのを変換の終わりまで待っている（■27 で捨てて閉じる。その間の［登録］では足さない）
+    if (leaving.current || closePending()) return
     const f = current.current
     if (f.title.trim() === '') return
     const r = editTimes(f, {})
@@ -152,7 +154,8 @@ export function RegisterSheet({ init, onClose, from }: RegisterSheetProps) {
 
   /** ［やめる］・［×］・Esc・背景: 書きかけなら確かめてから閉じる */
   const requestClose = () => {
-    if (asking.current) return
+    // 確かめを出している・閉じるのを変換の終わりまで待っている（端からのフリック・［×］など。閉じた後に確かめを残さない）
+    if (asking.current || closePending()) return
     if (!dirty()) {
       leaving.current = true
       onClose()

@@ -8,9 +8,9 @@
 // - 出している間は、Esc と同じやめ方を欄に届ける（common/fieldCancel。L の行の依頼者を直している間の、iPhone・iPad の端からの
 //   フリックは、決めずにやめる。■36。入力欄の下のチップの欄は、入力欄の打ちかけと一緒に捨てる: src/features/top/typingCancel.ts）。
 //   変換の途中にやめる時は、先に欄から外し、変換が終わってから閉じる（iPhone・iPad の WebKit は外した後に変換を決める。その前に欄を
-//   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。変換の途中に外を押して離れた時・候補を選んだ時も、
-//   欄は変換が終わるまで残し、終わってから決める（離れた時は見えている字・選んだ時はその名前。待っている間に WebKit が変換を決めるために
-//   戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて打てる）
+//   外すと、その後はどの欄に打っても字が入らなくなった。src/ui/compositionEnd.ts）。iPhone・iPad で変換の途中に外を押して離れた時・
+//   候補を選んだ時も、欄は変換が終わるまで残し、終わってから決める（離れた時は見えている字・選んだ時はその名前。待っている間に WebKit が
+//   変換を決めるために戻したフォーカスは、またすぐ外す。人が欄を押して戻った時は、閉じずに続けて打てる。Android・PC は今までどおりすぐ）
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { limitChars } from '../../../domain/itemInput'
@@ -162,8 +162,9 @@ export function RequesterInput({ initial, onCommit, onCancel, label, className, 
         onBlur={() => {
           if (picking.current) return
           const el = ref.current
-          // 変換の途中に離れた（iPhone・iPad の WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから見えている字で決める
-          if (el && !finished.current && isComposingIn(el)) {
+          // iPhone・iPad で変換の途中に離れた（WebKit は離れた後に変換を決める）: 欄を残し、変換が終わってから見えている字で決める
+          // （Android・PC は今までどおりすぐ）
+          if (el && !finished.current && isComposingIn(el) && currentPopSource() === 'edge-flick') {
             closing.current?.()
             closing.current = afterCompositionEnd(el, () => {
               closing.current = null
