@@ -842,6 +842,137 @@ describe('S・M の表示中（切り替えの列の下線。3.5）: 見えて�
     expect(underlined()).toEqual(['routine'])
   })
 
+  /** ms 待ち、その後の描画も待つ */
+  const wait = async (ms: number) => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms))
+    })
+    await frame()
+  }
+  /** busy の間、少しずつ待つ（長くて 0.9秒ほど） */
+  const waitWhile = async (busy: () => boolean) => {
+    for (let i = 0; i < 20 && busy(); i++) await wait(30)
+  }
+  /**
+   * M のウィークリーで、切り替えの列で畳んでいる Routine List へ移る。ページの位置は 800 で、見出しは合わせる所（切り替えの列のすぐ
+   * 下。scroll-margin-top）より 40px 下（なめらかなスクロールの途中だが、続けて同じ位置が読める）
+   */
+  async function jumpShort() {
+    const user = userEvent.setup()
+    renderAt('/week/2026-11-08', TEST_WIDTHS.M)
+    const scrollTo = spyScrollTo()
+    const moveTo = fakeScrollY(800)
+    fakeLayout({ calendar: [-800, 80], routine: [144, 1400], task: [1424, 1470], favorite: [1494, 1540] })
+    const margin = Number.parseFloat(getComputedStyle(screen.getByTestId('list-routine')).scrollMarginTop) || 0
+    /** 見出しを、合わせる所から dy 下に置く（負なら上） */
+    const headAt = (dy: number) => {
+      rects = { ...rects, routine: [margin + dy, 1400] }
+    }
+    headAt(40)
+    await user.click(screen.getByTestId('top-jump-routine'))
+    return { scrollTo, moveTo, headAt }
+  }
+
+  it('切り替えの列で移った後、なめらかなスクロールの途中で止まって見えた所で合わせ直した後に、次の描画で残りのスクロールが足されて見出しが行き過ぎたら、止まるのを待ってもう一度合わせ直す。合っている所で止まったら終え、その後は留めたままページが動いても（読み上げの操作・プログラムで送った）戻さない（CI 65）', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    // 開く動き（180ms）と止まるのを待って、1回目の合わせ直し（すぐ 40px 下へ）
+    await waitWhile(() => scrollTo.mock.calls.length === 0)
+    expect(scrollTo.mock.calls).toEqual([[{ top: 840, behavior: 'auto' }]])
+    // 次の描画で、ブラウザ（Chromium）が途中だったなめらかなスクロールの進んでいた分（15px）を足して、見出しが 15px 上へ行き過ぎた
+    moveTo(855)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([[{ top: 840, behavior: 'auto' }], [{ top: 840, behavior: 'auto' }]])
+    // 次の描画では足されず、合わせ直した所で止まった: 合っているので動かさずに終える
+    moveTo(840)
+    headAt(0)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(2)
+    // 終えた後は、画面に触れずにページが動いて止まっても戻さない
+    moveTo(1200)
+    headAt(-360)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(2)
+  })
+
+  it('切り替えの列で移った後、なめらかなスクロールが合わせる所で止まった時（合わせ直さなかった時）は、そこで終え、留めたまま（画面に触れずに）ページが動いて止まっても戻さない', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    // なめらかなスクロールが進んで、見出しが合わせる所に来て止まった
+    moveTo(840)
+    headAt(0)
+    await scrolled()
+    await wait(400)
+    expect(scrollTo).not.toHaveBeenCalled()
+    // 読み上げの操作・プログラムでページを送った（指・マウス・ホイール・キーの出来事は来ない）
+    moveTo(1200)
+    headAt(-360)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(underlined()).toEqual(['routine'])
+  })
+
+  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown'])(
+    '切り替えの列で移って合わせ直した後に画面に触れた（%s）時は、その後にページが止まった所が替わっても合わせ直さない（自分でスクロールするのと争わない）',
+    async (type) => {
+      const { scrollTo, moveTo, headAt } = await jumpShort()
+      await waitWhile(() => scrollTo.mock.calls.length === 0)
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      act(() => {
+        window.dispatchEvent(new Event(type))
+      })
+      moveTo(855)
+      headAt(-15)
+      await scrolled()
+      await wait(150)
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('切り替えの列で移った後、1.5秒たっても止まらない時は、止まるのを待たずに一度合わせ直し、それにも次の描画で残りが足されて止まった所がずれていれば、もう一度合わせ直す。2秒（1.5秒 + 0.5秒）を過ぎたら確かめを終える（CI 65）', async () => {
+    // 時間を先へ送れるようにする（performance.now に足す）。移った時は、なめらかなスクロールを始めた時
+    const real = performance.now.bind(performance)
+    let ahead = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead)
+    let jumped = Number.NaN
+    vi.mocked(Element.prototype.scrollIntoView).mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-testid') === 'list-routine') jumped = real()
+    })
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    // ページは描画ごとに 1px ずつ動き続ける（止まって見えない）
+    let y = 800
+    for (let i = 0; i < 20; i++) {
+      moveTo(++y)
+      await frame()
+    }
+    expect(jumped).not.toBeNaN()
+    expect(scrollTo).not.toHaveBeenCalled()
+    // 移ってから 1.5秒を少し過ぎた所へ送る: 止まるのを待たずに合わせ直す（その時の位置から 40px 下へ）
+    ahead = 1550 - (real() - jumped)
+    moveTo(++y)
+    await frame()
+    const target = y + 40
+    expect(scrollTo.mock.calls).toEqual([[{ top: target, behavior: 'auto' }]])
+    // 次の描画で、途中だったなめらかなスクロールの残り（15px）が足された: 止まるのを待ってもう一度合わせ直す
+    moveTo(target + 15)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([[{ top: target, behavior: 'auto' }], [{ top: target, behavior: 'auto' }]])
+    // その後の描画がまだ来ないまま 2秒を過ぎた: 確かめを終え、その後に止まった所がずれても合わせ直さない
+    ahead += 600
+    await frame()
+    await frame()
+    moveTo(target + 30)
+    headAt(-30)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(2)
+  })
+
   it('切り替えの列で移った直後（合わせ直す前）に打っている間のフリックでやめて留めた時は、後から合わせ直しのスクロールをしない', async () => {
     const user = userEvent.setup()
     renderAt('/month/2026-11', TEST_WIDTHS.S)

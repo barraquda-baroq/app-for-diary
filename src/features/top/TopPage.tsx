@@ -157,10 +157,12 @@ function keepScrollOnFold(space: HTMLElement | null, pane: HTMLElement, y: numbe
   if (height !== null) space.style.height = `${height}px`
 }
 
-/** 切り替えの列で飛んだ後、スクロールが止まったとみなす続けて同じ位置の描画の数 */
+/** 切り替えの列で飛んだ後、スクロールが止まったとみなす、続けて位置が同じでスクロールの出来事も来ない描画の数 */
 const SCROLL_STILL_FRAMES = 3
 /** 切り替えの列で飛んだ後、止まるのを待ついちばん長い時間（ms。過ぎたら止まっていなくても合わせ直す） */
 const JUMP_SETTLE_MAX_MS = 1500
+/** JUMP_SETTLE_MAX_MS の後も、合わせ直した後の確かめを続けるいちばん長い時間（ms） */
+const JUMP_SETTLE_AFTER_MS = 500
 
 /** S・M の並べ方（docs/SPEC.md の 3.5） */
 function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boolean; counts: ListCounts }) {
@@ -182,6 +184,8 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   const timer = useRef(0)
   /** 切り替えの列で飛んだ後、止まるのを待って合わせ直す描画の番号 */
   const settleFrame = useRef(0)
+  /** ページのスクロールの出来事の数（飛んだ後に合わせ直した時、その後の描画が来たかを見る） */
+  const scrolls = useRef(0)
   const spacer = useRef<HTMLDivElement>(null)
   /** スクロールの位置から表示中を決め直す（下の見張りが入れる） */
   const update = useRef<() => void>(() => {})
@@ -280,6 +284,13 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
     },
     [],
   )
+  useEffect(() => {
+    const count = () => {
+      scrolls.current += 1
+    }
+    window.addEventListener('scroll', count, { passive: true })
+    return () => window.removeEventListener('scroll', count)
+  }, [])
 
   // 見出しの［▾］でリストを開け閉めした時は、触れた後の留めを外す（大きさが替わったので見えている高さで決め直す。切り替えの列で
   // 畳んでいるリストへ移って開く時は、触れる前の留めなので外さない）
@@ -382,38 +393,59 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
   }
 
   /**
-   * 飛んだ後、なめらかなスクロールと開く動き（180ms）が終わってから（ページの位置が SCROLL_STILL_FRAMES の描画のあいだ同じ）、
-   * 区切りの見出しが切り替えの列のすぐ下（scroll-margin-top）に無ければ、なめらかにせずすぐそこへ合わせ直す。なめらかなスクロールの
-   * 途中で位置を替えると、ブラウザによってはその後も残りのスクロールを足して行き過ぎるので、止まるまで待つ。自分でスクロールし始めた
-   * 時（固定を外した時）はやめる
+   * 飛んだ後、なめらかなスクロールと開く動き（180ms）が終わってから（ページの位置が替わらず、スクロールの出来事も来ない描画が
+   * SCROLL_STILL_FRAMES 続いた）、区切りの見出しが切り替えの列のすぐ下（scroll-margin-top）に無ければ、なめらかにせずすぐそこへ
+   * 合わせ直す。なめらかなスクロールの途中で位置を替えると、ブラウザによってはその後も残りのスクロールを足して行き過ぎるので、止まる
+   * まで待つ。ただ、重い時は、なめらかなスクロールが別のスレッドで進んでいる間も、ページから読む位置が古いまま続いて止まって見える
+   * ことがあり、そこで合わせ直すと、Chromium は次の描画で進んでいた分を足して行き過ぎる（CI 65）。そこで、合わせ直して動かした時は
+   * そこで終えず、その後の描画（スクロールの出来事）が来てまた止まるのを待って、合わせ直した所のままなら終え、ずれていればもう一度
+   * 合わせ直す（合わせ直すとなめらかなスクロールは止まるので、ふつうは2回目で合う）。合わせ直さなかった時（合っていた時）と、
+   * 合わせ直した所で止まったのを確かめた後は、留めたままでも位置を替えない（読み上げの操作・プログラムで送ったのを戻さない）。
+   * 確かめは JUMP_SETTLE_MAX_MS + JUMP_SETTLE_AFTER_MS で終える。自分でスクロールし始めた時（固定を外した時）・打っていた所に
+   * 留めた時・畳んだ時・もう一度飛んだ時・画面を離れた時はやめる
    */
   const settleAfterJump = (k: PaneKey) => {
     const started = performance.now()
     let lastY = Number.NaN
+    let lastScrolls = -1
     let still = 0
+    /** 合わせ直して動かした時のページの位置と、その時までのスクロールの出来事の数（まだ動かしていない時は NaN・-1） */
+    let movedY = Number.NaN
+    let movedScrolls = -1
     const step = () => {
       if (pinned.current !== k) return
       const y = window.scrollY
-      still = y === lastY ? still + 1 : 0
+      const n = scrolls.current
+      still = y === lastY && n === lastScrolls ? still + 1 : 0
       lastY = y
+      lastScrolls = n
       const waited = performance.now() - started
-      if ((waited >= FOLD_MS + 40 && still >= SCROLL_STILL_FRAMES) || waited >= JUMP_SETTLE_MAX_MS) {
-        alignTo(k)
-        return
+      // 動かした後は、その後の描画（スクロールの出来事）が来てから止まった所を見る
+      const rested = waited >= FOLD_MS + 40 && still >= SCROLL_STILL_FRAMES && n !== movedScrolls
+      const late = Number.isNaN(movedY) && waited >= JUMP_SETTLE_MAX_MS
+      if (rested || late) {
+        // 合わせ直した所のまま・合っている: 終える
+        if (y === movedY || !alignTo(k)) return
+        movedY = window.scrollY
+        movedScrolls = n
       }
-      settleFrame.current = requestAnimationFrame(step)
+      if (waited < JUMP_SETTLE_MAX_MS + JUMP_SETTLE_AFTER_MS) settleFrame.current = requestAnimationFrame(step)
     }
     settleFrame.current = requestAnimationFrame(step)
   }
 
-  /** 区切りの見出しを、切り替えの列のすぐ下へすぐ合わせる（いちばん下の空きも合わせ直す。合っていれば動かさない） */
-  const alignTo = (k: PaneKey) => {
+  /**
+   * 区切りの見出しを、切り替えの列のすぐ下へすぐ合わせる（いちばん下の空きも合わせ直す。合っていれば動かさない）。動かしたかを返す
+   */
+  const alignTo = (k: PaneKey): boolean => {
     const pane = document.getElementById(paneId(k))
-    if (!pane) return
+    if (!pane) return false
     fitSpacer(k)
     const margin = Number.parseFloat(getComputedStyle(pane).scrollMarginTop) || 0
     const off = pane.getBoundingClientRect().top - margin
-    if (Math.abs(off) > 1) window.scrollTo({ top: Math.max(0, window.scrollY + off), behavior: 'auto' })
+    if (Math.abs(off) <= 1) return false
+    window.scrollTo({ top: Math.max(0, window.scrollY + off), behavior: 'auto' })
+    return true
   }
 
   /**
