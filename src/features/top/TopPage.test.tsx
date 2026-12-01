@@ -1032,6 +1032,83 @@ describe('S・M の表示中（切り替えの列の下線。3.5）: 見えて�
     expect(scrollTo).toHaveBeenCalledTimes(3)
   })
 
+  it('1.5秒たっても止まらずに止まるのを待たずに合わせ直した時も、その1回を数えて、合わせ直すのは全部で3回まで', async () => {
+    // 時間を先へ送れるようにする（performance.now に足す）。移った時は、なめらかなスクロールを始めた時
+    const real = performance.now.bind(performance)
+    let ahead = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead)
+    let jumped = Number.NaN
+    vi.mocked(Element.prototype.scrollIntoView).mockImplementation(function (this: Element) {
+      if (this.getAttribute('data-testid') === 'list-routine') jumped = real()
+    })
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    // ページは描画ごとに 1px ずつ動き続ける（止まって見えない）
+    let y = 800
+    for (let i = 0; i < 20; i++) {
+      moveTo(++y)
+      await frame()
+    }
+    expect(jumped).not.toBeNaN()
+    expect(scrollTo).not.toHaveBeenCalled()
+    // 移ってから 1.5秒を少し過ぎた所へ送る: 止まるのを待たずに合わせ直す（1回目）
+    ahead = 1550 - (real() - jumped)
+    moveTo(++y)
+    await frame()
+    const target = y + 40
+    const toTarget = [{ top: target, behavior: 'auto' }]
+    expect(scrollTo.mock.calls).toEqual([toTarget])
+    // 重い時に、この後の確かめが 2秒の終わりにかからないように時間を少し戻す（1.5秒で合わせ直すのは、まだ合わせ直していない
+    // 時だけなので、もう一度は起きない）
+    ahead -= 400
+    // 残り（15px）が足された: 2回目
+    moveTo(target + 15)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([toTarget, toTarget])
+    // 2回目の後にも残り（10px）: 3回目
+    moveTo(target + 10)
+    headAt(-10)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 2)
+    expect(scrollTo.mock.calls).toEqual([toTarget, toTarget, toTarget])
+    // 3回目の後にも残り（8px）: 1.5秒の1回も数えて3回なので、もう合わせ直さない
+    moveTo(target + 8)
+    headAt(-8)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(3)
+  })
+
+  it('合わせ直す回数は、切り替えの列で移るたびに数え直す（前に移った時に合わせ直した分を持ち越さない）', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    const to840 = [{ top: 840, behavior: 'auto' }]
+    // Routine List へ移って、合わせ直しを2回した（2回目は足された残りの分）。その後は合っている所で止まった
+    await waitWhile(() => scrollTo.mock.calls.length === 0)
+    moveTo(855)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([to840, to840])
+    moveTo(840)
+    headAt(0)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(2)
+    // 続けて Task List へ移る（見出しは合わせる所より 40px 下）: 1回目の合わせ直しの後に足された残りも、もう一度合わせ直す
+    const margin = Number.parseFloat(getComputedStyle(screen.getByTestId('list-task')).scrollMarginTop) || 0
+    rects = { ...rects, task: [margin + 40, 1500] }
+    await userEvent.setup().click(screen.getByTestId('top-jump-task'))
+    const to880 = [{ top: 880, behavior: 'auto' }]
+    await waitWhile(() => scrollTo.mock.calls.length === 2)
+    expect(scrollTo.mock.calls).toEqual([to840, to840, to880])
+    moveTo(895)
+    rects = { ...rects, task: [margin - 15, 1500] }
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 3)
+    expect(scrollTo.mock.calls).toEqual([to840, to840, to880, to880])
+  })
+
   it('S・M のトップを離れた（外した）時は、window に付けた scroll の見張り（表示中を決め直す・飛んだ後の合わせ直しで描画が来たかを数える）を外す', () => {
     const add = vi.spyOn(window, 'addEventListener')
     const remove = vi.spyOn(window, 'removeEventListener')
