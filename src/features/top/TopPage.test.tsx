@@ -956,7 +956,11 @@ describe('S・M の表示中（切り替えの列の下線。3.5）: 見えて�
     await frame()
     const target = y + 40
     expect(scrollTo.mock.calls).toEqual([[{ top: target, behavior: 'auto' }]])
-    // 次の描画で、途中だったなめらかなスクロールの残り（15px）が足された: 止まるのを待ってもう一度合わせ直す
+    // その後の描画で、途中だったなめらかなスクロールの残り（15px）が2つの描画に分けて足された: 動いている間は合わせ直さず、
+    // 止まるのを待ってもう一度合わせ直す
+    moveTo(target + 8)
+    headAt(-8)
+    await scrolled()
     moveTo(target + 15)
     headAt(-15)
     await scrolled()
@@ -971,6 +975,80 @@ describe('S・M の表示中（切り替えの列の下線。3.5）: 見えて�
     await scrolled()
     await wait(150)
     expect(scrollTo).toHaveBeenCalledTimes(2)
+  })
+
+  it('切り替えの列で移って合わせ直した後は、スクロールの出来事が来ないまま描画の番だけ進んでも止まったとみなさず（重い時は、次の本当の描画まで間があく）、その後の描画で残りが足されたら合わせ直す（CI 65）', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    await waitWhile(() => scrollTo.mock.calls.length === 0)
+    expect(scrollTo.mock.calls).toEqual([[{ top: 840, behavior: 'auto' }]])
+    // 描画の番は進むが、本当の描画（スクロールの出来事）はまだ来ない。ページの位置も替わらない
+    for (let i = 0; i < 6; i++) await frame()
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    // 次の本当の描画で、途中だったなめらかなスクロールの残り（15px）が足された
+    moveTo(855)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([[{ top: 840, behavior: 'auto' }], [{ top: 840, behavior: 'auto' }]])
+  })
+
+  it('切り替えの列で移って合わせ直した後、合わせ直した所のままスクロールの出来事だけが遅れて来て（合わせ直した分）、その次の描画で残りが足された時も、もう一度合わせ直す', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    await waitWhile(() => scrollTo.mock.calls.length === 0)
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    // 描画の番が本当の描画と結び付かない時: 合わせ直した後、位置が替わらない描画の番が続いてから、合わせ直した分の出来事が来る
+    for (let i = 0; i < 6; i++) await frame()
+    await scrolled()
+    // その次の描画で残り（15px）が足された
+    moveTo(855)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([[{ top: 840, behavior: 'auto' }], [{ top: 840, behavior: 'auto' }]])
+  })
+
+  it('切り替えの列で移って合わせ直した後、2回目の合わせ直しにも残りが足されてずれていれば3回目も合わせ直すが、合わせ直すのは全部で3回まで（その後に足された残りは戻さない。合わせ直すたびに残りを足すブラウザがあっても見出しが動き続けない）', async () => {
+    const { scrollTo, moveTo, headAt } = await jumpShort()
+    const to840 = [{ top: 840, behavior: 'auto' }]
+    await waitWhile(() => scrollTo.mock.calls.length === 0)
+    expect(scrollTo.mock.calls).toEqual([to840])
+    // 1回目の合わせ直しの後に残り（15px）が足された: 2回目
+    moveTo(855)
+    headAt(-15)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 1)
+    expect(scrollTo.mock.calls).toEqual([to840, to840])
+    // 2回目の後にも残り（10px）が足された: 3回目
+    moveTo(850)
+    headAt(-10)
+    await scrolled()
+    await waitWhile(() => scrollTo.mock.calls.length === 2)
+    expect(scrollTo.mock.calls).toEqual([to840, to840, to840])
+    // 3回目の後にも残り（8px）が足された: もう合わせ直さない
+    moveTo(848)
+    headAt(-8)
+    await scrolled()
+    await wait(150)
+    expect(scrollTo).toHaveBeenCalledTimes(3)
+  })
+
+  it('S・M のトップを離れた（外した）時は、window に付けた scroll の見張り（表示中を決め直す・飛んだ後の合わせ直しで描画が来たかを数える）を外す', () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    renderAt('/week/2026-11-08', TEST_WIDTHS.M)
+    /** scroll の見張りと、capture か（付けた時と外した時で同じでないと外れない） */
+    const scrollListeners = (calls: unknown[][]) =>
+      calls
+        .filter(([type]) => type === 'scroll')
+        .map(([, listener, options]) => ({
+          listener,
+          capture: typeof options === 'boolean' ? options : Boolean((options as EventListenerOptions | undefined)?.capture),
+        }))
+    const added = scrollListeners(add.mock.calls)
+    expect(added.length).toBeGreaterThanOrEqual(2)
+    cleanup()
+    const removed = scrollListeners(remove.mock.calls)
+    for (const a of added) expect(removed).toContainEqual(a)
   })
 
   it('切り替えの列で移った直後（合わせ直す前）に打っている間のフリックでやめて留めた時は、後から合わせ直しのスクロールをしない', async () => {

@@ -159,10 +159,15 @@ function keepScrollOnFold(space: HTMLElement | null, pane: HTMLElement, y: numbe
 
 /** 切り替えの列で飛んだ後、スクロールが止まったとみなす、続けて位置が同じでスクロールの出来事も来ない描画の数 */
 const SCROLL_STILL_FRAMES = 3
-/** 切り替えの列で飛んだ後、止まるのを待ついちばん長い時間（ms。過ぎたら止まっていなくても合わせ直す） */
+/** 切り替えの列で飛んだ後、止まるのを待ついちばん長い時間（ms。過ぎたら、まだ合わせ直していなければ止まっていなくても合わせ直す） */
 const JUMP_SETTLE_MAX_MS = 1500
 /** JUMP_SETTLE_MAX_MS の後も、合わせ直した後の確かめを続けるいちばん長い時間（ms） */
 const JUMP_SETTLE_AFTER_MS = 500
+/**
+ * 切り替えの列で飛んだ後、合わせ直してページを動かすいちばん多い回数（1回目と、残りが足された時の確かめの2回。Chromium では
+ * 多くて2回だった）。合わせ直すたびにその後でまた残りを足すブラウザがあっても、見出しが 2秒の間ずっと動き続けないようにする
+ */
+const JUMP_ALIGN_MAX = 3
 
 /** S・M の並べ方（docs/SPEC.md の 3.5） */
 function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boolean; counts: ListCounts }) {
@@ -399,10 +404,12 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
    * まで待つ。ただ、重い時は、なめらかなスクロールが別のスレッドで進んでいる間も、ページから読む位置が古いまま続いて止まって見える
    * ことがあり、そこで合わせ直すと、Chromium は次の描画で進んでいた分を足して行き過ぎる（CI 65）。そこで、合わせ直して動かした時は
    * そこで終えず、その後の描画（スクロールの出来事）が来てまた止まるのを待って、合わせ直した所のままなら終え、ずれていればもう一度
-   * 合わせ直す（合わせ直すとなめらかなスクロールは止まるので、ふつうは2回目で合う）。合わせ直さなかった時（合っていた時）と、
-   * 合わせ直した所で止まったのを確かめた後は、留めたままでも位置を替えない（読み上げの操作・プログラムで送ったのを戻さない）。
-   * 確かめは JUMP_SETTLE_MAX_MS + JUMP_SETTLE_AFTER_MS で終える。自分でスクロールし始めた時（固定を外した時）・打っていた所に
-   * 留めた時・畳んだ時・もう一度飛んだ時・画面を離れた時はやめる
+   * 合わせ直す（合わせ直すとなめらかなスクロールは止まるので、ふつうは2回目で合う。動かすのは JUMP_ALIGN_MAX 回まで）。
+   * 合わせ直さなかった時（合っていた時）と、合わせ直した所で止まったのを確かめた後は、留めたままでも位置を替えない（読み上げの
+   * 操作・プログラムで送ったのを戻さない）。ただ、合わせ直してすぐの数回の描画の間に、画面に触れずに（指・マウス・ホイール・キー
+   * 無しで）ページが動いた時は、残りが足されたのと見分けられないので、残りとみなして戻す。確かめは JUMP_SETTLE_MAX_MS +
+   * JUMP_SETTLE_AFTER_MS で終える。自分でスクロールし始めた時（固定を外した時）・打っていた所に留めた時・畳んだ時・もう一度
+   * 飛んだ時・画面を離れた時はやめる
    */
   const settleAfterJump = (k: PaneKey) => {
     const started = performance.now()
@@ -412,10 +419,14 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
     /** 合わせ直して動かした時のページの位置と、その時までのスクロールの出来事の数（まだ動かしていない時は NaN・-1） */
     let movedY = Number.NaN
     let movedScrolls = -1
+    /** 合わせ直して動かした回数 */
+    let moves = 0
     const step = () => {
       if (pinned.current !== k) return
       const y = window.scrollY
       const n = scrolls.current
+      // 位置が同じでもスクロールの出来事が来たら数え直す（描画の番が本当の描画と結び付かない時は、合わせ直した分の出来事が、止まって
+      // 見えた後に遅れて来るので、その後も SCROLL_STILL_FRAMES の間は残りが足されないかを見る）
       still = y === lastY && n === lastScrolls ? still + 1 : 0
       lastY = y
       lastScrolls = n
@@ -424,8 +435,10 @@ function StackedTop({ width, mimOpen, counts }: { width: 'S' | 'M'; mimOpen: boo
       const rested = waited >= FOLD_MS + 40 && still >= SCROLL_STILL_FRAMES && n !== movedScrolls
       const late = Number.isNaN(movedY) && waited >= JUMP_SETTLE_MAX_MS
       if (rested || late) {
-        // 合わせ直した所のまま・合っている: 終える
+        // 合わせ直した所のまま（残りは足されていない。その後に区切りの大きさが替わってずれても追わない）・合っている: 終える
         if (y === movedY || !alignTo(k)) return
+        moves += 1
+        if (moves >= JUMP_ALIGN_MAX) return
         movedY = window.scrollY
         movedScrolls = n
       }
