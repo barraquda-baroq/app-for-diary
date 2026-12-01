@@ -14,7 +14,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 単体テストと E2E（Chromium の3つと iPhone の WebKit）を1つのジョブで流す。入力の変換を真似る E2E が増え、
+    # Chromium の E2E だけで 25分ほどかかるので、上限は 50分
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
