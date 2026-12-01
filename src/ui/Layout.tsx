@@ -114,11 +114,6 @@ export function brandReplaces(pathname: string): boolean {
   return isCalendarPath(pathname)
 }
 
-/**
- * 各画面のヘッダー（ログインの画面では出さない）。actions にほかのボタンを渡すと、同期の表示の左に並ぶ。
- * 左のアイコンと名前を押すと、前回のモードの今日を含む期間へ（FRAME-029）。行き先はトップ（#/）で、トップを開くと前回のモードの
- * 今日を含む期間へ置き換わる（FRAME-001）。見ている日も今日にする。幅 380px 未満では名前を出さない
- */
 /** 変換が終わるのを待って、もう一度押すヘッダーの物（1つだけ） */
 let heldHeaderClick: HTMLElement | null = null
 
@@ -149,6 +144,11 @@ function holdWhileComposing(e: ReactMouseEvent<HTMLElement>): void {
   e.stopPropagation()
 }
 
+/**
+ * 各画面のヘッダー（ログインの画面では出さない）。actions にほかのボタンを渡すと、同期の表示の左に並ぶ。
+ * 左のアイコンと名前を押すと、前回のモードの今日を含む期間へ（FRAME-029）。行き先はトップ（#/）で、トップを開くと前回のモードの
+ * 今日を含む期間へ置き換わる（FRAME-001）。見ている日も今日にする。幅 380px 未満では名前を出さない
+ */
 export function AppHeader({ actions }: { actions?: ReactNode }) {
   const { pathname } = useLocation()
   return (
